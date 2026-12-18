@@ -151,6 +151,21 @@ Expect differences exactly for the removed and added properties, and for what th
 on the v2.1 fields `alternate_identifier`, `provenance` and `was_generated_by[].dct_type`, so put a proxy between it
 and CKAN that drops them).
 
+## CI and releases
+
+Like the other Health-RI repositories:
+
+- **CI** (`ci.yml`, on every pull request and on `main`): rustfmt, clippy and the tests; a check that `src/model.rs`
+  is what the generator makes of the contract; a build of the image with a smoke test of `/health`. The job
+  `test-summary` is the one check the branch ruleset should require.
+- **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org) and are checked on pull
+  requests (`commitlint.yml`).
+- **CodeQL** and a weekly **Trivy** scan of the image; **Dependabot** for Cargo, the Dockerfile and the workflows.
+- **A release is a version tag.** Set the version in `Cargo.toml` and `Cargo.lock`, then push `vX.Y.Z`. The release
+  workflow checks the licences (ORT), checks that the tag equals the version, builds and scans the image, pushes it to
+  `ghcr.io/health-ri/healthri-discovery-service` as `X.Y.Z`, `X.Y` and the commit SHA, and creates the GitHub release
+  with generated notes and the SBOM. Nothing is deployed: change the image tag in healthri-infra-as-code.
+
 ## Licence
 
 [Apache License 2.0](LICENSE). Parts are ported from the GDI User Portal dataset discovery service

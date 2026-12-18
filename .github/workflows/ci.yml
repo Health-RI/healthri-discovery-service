@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: 2026 Stichting Health-RI
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Format, lint and test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # The unit tests and the API tests against a mock CKAN (tests/api.rs)
+      - name: Test
+        run: cargo test --locked
+
+  # src/model.rs is generated from the contract and is not edited by hand: it must equal what the generator makes
+  # of openapi/discovery.yaml.
+  contract:
+    name: The model matches the contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Generate the model and compare
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet pyyaml
+          .venv/bin/python tools/gen_model.py > "$RUNNER_TEMP/model.rs"
+          diff src/model.rs "$RUNNER_TEMP/model.rs" || {
+            echo "::error::src/model.rs is not what tools/gen_model.py makes of openapi/discovery.yaml. Run it and commit the result."
+            exit 1
+          }
+
+  image:
+    name: Build the image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Hadolint
+        run: |
+          docker run --rm -i hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d hadolint --failure-threshold error - < Dockerfile
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: healthri-discovery-service:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The image has no shell and no curl, so ask from outside. CKAN is not needed: /health does not call it.
+      - name: Smoke test, the container answers /health
+        run: |
+          docker run -d --name dds -p 8080:8080 healthri-discovery-service:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS localhost:8080/health; then echo; exit 0; fi
+            sleep 1
+          done
+          docker logs dds
+          exit 1
+
+  # The one check the branch ruleset requires: it fails when any job above failed or was skipped.
+  test-summary:
+    runs-on: ubuntu-latest
+    needs: [rust, contract, image]
+    if: always()
+    permissions: {}
+    steps:
+      - name: Check results
+        env:
+          RUST: ${{ needs.rust.result }}
+          CONTRACT: ${{ needs.contract.result }}
+          IMAGE: ${{ needs.image.result }}
+        run: |
+          if [ "$RUST" != "success" ] || [ "$CONTRACT" != "success" ] || [ "$IMAGE" != "success" ]; then
+            echo "CI did not succeed: rust=$RUST contract=$CONTRACT image=$IMAGE"
+            exit 1
+          fi
+          echo "All checks passed"

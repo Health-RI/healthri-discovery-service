@@ -1,0 +1,193 @@
+# SPDX-FileCopyrightText: 2026 Stichting Health-RI
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Release
+
+# A release is a version tag. Set the version in Cargo.toml (and Cargo.lock), push `vX.Y.Z`, and this workflow checks
+# the license compliance, builds the image, scans it, pushes it to ghcr.io/health-ri and creates the GitHub release,
+# whose generated notes are the changelog. There is no automatic publish on main and nothing is deployed: roll an
+# environment forward by changing the image tag in healthri-infra-as-code.
+#
+# A manual run (Actions > Release > Run workflow) builds and scans the chosen ref and publishes nothing.
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+
+permissions: {}
+
+# One release at a time, and a running release is never cancelled.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/health-ri/healthri-discovery-service
+
+jobs:
+  ort:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oss-review-toolkit/ort-ci-github-action@v1
+        with:
+          allow-dynamic-versions: "true"
+          fail-on: "issues"
+          run: "cache-dependencies,cache-scan-results,labels,analyzer,evaluator,advisor,reporter,upload-results"
+
+  version:
+    name: Tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version in Cargo.toml and Cargo.lock
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$TAG is not a release tag (vX.Y.Z)"; exit 1
+          fi
+          declared=$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml | head -n 1)
+          if [ "v$declared" != "$TAG" ]; then
+            echo "::error::Cargo.toml declares version '$declared' but the tag is $TAG"; exit 1
+          fi
+          locked=$(grep -A1 '^name = "healthri-discovery-service"$' Cargo.lock | sed -nE 's/^version = "([^"]+)".*/\1/p')
+          if [ "v$locked" != "$TAG" ]; then
+            echo "::error::Cargo.lock declares version '$locked' but the tag is $TAG"; exit 1
+          fi
+
+  image:
+    name: Build, scan and push the image
+    runs-on: ubuntu-latest
+    needs: [ort, version]
+    permissions:
+      contents: read
+      packages: write
+      security-events: write # upload the Trivy SARIF to the Security tab
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      LOCAL_IMAGE: localbuild:scan
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # X.Y.Z and X.Y for a release; the full commit SHA always, as every Health-RI image on ghcr.io has it.
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=long,prefix=
+
+      - name: Build the image for scanning
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ${{ env.LOCAL_IMAGE }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Trivy scan (report)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.LOCAL_IMAGE }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+          hide-progress: true
+          exit-code: "0"
+
+      - name: Upload the Trivy results to the Security tab
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
+
+      # Accepted findings go in .trivyignore with a comment saying why.
+      - name: Trivy scan (fail on CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.LOCAL_IMAGE }}
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          vuln-type: os,library
+          hide-progress: true
+          exit-code: "1"
+
+      - name: Push the image
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: ${{ github.ref_type == 'tag' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          provenance: true
+
+  # The tag already exists, so this only publishes the release: generated notes plus the image SBOM.
+  release:
+    name: Create the GitHub release
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    needs: image
+    permissions:
+      contents: write # create the release, upload the SBOM
+      packages: read
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate the image SBOM
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}@${{ needs.image.outputs.digest }}
+          format: cyclonedx
+          output: sbom.cdx.json
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" sbom.cdx.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Release $TAG" \
+            --generate-notes
