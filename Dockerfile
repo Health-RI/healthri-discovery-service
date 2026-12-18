@@ -27,7 +27,7 @@ COPY --from=build /src/target/release/healthri-discovery-service /usr/local/bin/
 
 ENV PORT=8080
 EXPOSE 8080
-USER nonroot
+USER 65532:65532
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD ["/usr/local/bin/healthri-discovery-service", "healthcheck"]
