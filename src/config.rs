@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The settings of the service, from the environment.
+//!
+//! | variable | default | meaning |
+//! |---|---|---|
+//! | `CKAN_URL` | `http://localhost:5000` | base URL of CKAN |
+//! | `PORT` | `8080` | port to listen on |
+//! | `DEFAULT_ACCEPT_LANGUAGE` | `en-GB` | language used when a request names none |
+//! | `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated |
+//! | `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
+
+use std::env;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub ckan_url: String,
+    pub port: u16,
+    pub default_language: Option<String>,
+    pub cors_origins: Vec<String>,
+    pub ckan_timeout: Duration,
+}
+
+fn variable(name: &str) -> Option<String> {
+    env::var(name).ok().map(|v| v.trim().to_string())
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let default_language = match variable("DEFAULT_ACCEPT_LANGUAGE") {
+            Some(language) => Some(language).filter(|l| !l.is_empty()),
+            None => Some("en-GB".to_string()),
+        };
+        Self {
+            ckan_url: variable("CKAN_URL").filter(|v| !v.is_empty()).unwrap_or_else(|| "http://localhost:5000".into()),
+            port: variable("PORT").and_then(|p| p.parse().ok()).unwrap_or(8080),
+            default_language,
+            cors_origins: variable("CORS_ORIGINS")
+                .unwrap_or_else(|| "http://localhost:3000".into())
+                .split(',')
+                .map(|origin| origin.trim().to_string())
+                .filter(|origin| !origin.is_empty())
+                .collect(),
+            ckan_timeout: Duration::from_secs(variable("CKAN_TIMEOUT_SECONDS").and_then(|s| s.parse().ok()).unwrap_or(30)),
+        }
+    }
+}

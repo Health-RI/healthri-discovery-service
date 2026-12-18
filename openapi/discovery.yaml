@@ -1,0 +1,1436 @@
+# SPDX-FileCopyrightText: 2024 PNED G.I.E.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+openapi: 3.0.3
+info:
+  title: Dataset Discovery Service - OpenAPI 3.0
+  description: |-
+    This is the OpenAPI 3.0 specification for the Dataset Discovery Service.
+    This service is responsible for dataset discovery, in the scope of Genomic Data Infrastructure (GDI).
+    The service provides endpoints for searching datasets, and retrieving DCAT-AP metadata.
+
+  #termsOfService: http://TODO/terms/
+  contact:
+    email: gdi-WP4@elixir-europe.org
+  license:
+    name: Apache 2.0
+    url: https://spdx.org/licenses/Apache-2.0.html
+  version: 0.0.0
+externalDocs:
+  description: Find out more about GDI
+  url: https://genomicdatainfrastructure.github.io/gdi-userportal-docs/
+servers:
+  - url: https://localhost:8080
+    description: Development server
+paths:
+  /api/v1/datasets/search:
+    post:
+      summary: Searches for packages based on criteria
+      operationId: dataset_search
+      tags:
+        - "dataset-query"
+      parameters:
+        - $ref: "#/components/parameters/AcceptLanguage"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DatasetSearchQuery"
+      responses:
+        "200":
+          description: A list of datasets matching the search criteria
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatasetsSearchResponse"
+      security:
+        - discovery_auth:
+            - read:datasets
+  /api/v1/datasets/{id}:
+    get:
+      summary: Retrieves a dataset by its ID
+      operationId: retrieve_dataset
+      tags:
+        - "dataset-query"
+      parameters:
+        - name: id
+          in: path
+          description: The ID of the dataset to retrieve
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/AcceptLanguage"
+      responses:
+        "200":
+          description: The dataset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetrievedDataset"
+        "404":
+          description: Dataset not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - discovery_auth:
+            - read:datasets
+  /api/v1/datasets/{id}.{format}:
+    get:
+      summary: Retrieves a dataset by its ID, in the requested format
+      operationId: retrieve_dataset_in_format
+      tags:
+        - "dataset-query"
+      parameters:
+        - name: id
+          in: path
+          description: The ID of the dataset to retrieve
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: path
+          description: the expected format of the response
+          required: true
+          schema:
+            type: string
+            enum:
+              - jsonld
+              - rdf
+              - ttl
+      responses:
+        "200":
+          description: The dataset in the requested format
+          content:
+            application/ld+json:
+              schema:
+                type: string
+            application/rdf+xml:
+              schema:
+                type: string
+            text/turtle:
+              schema:
+                type: string
+        "404":
+          description: Dataset not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - discovery_auth:
+            - read:datasets
+  /api/v1/filters:
+    get:
+      summary: Retrieves filters for querying datasets
+      operationId: retrieve_filters
+      tags:
+        - "filters-query"
+      parameters:
+        - $ref: "#/components/parameters/AcceptLanguage"
+      responses:
+        "200":
+          description: A list of filters
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Filter"
+      security:
+        - discovery_auth:
+            - read:search-facets
+  /api/v1/filters/{key}/values:
+    get:
+      summary: Retrieves the values for a filter key
+      operationId: retrieve_filter_values
+      tags:
+        - "filters-query"
+      parameters:
+        - $ref: "#/components/parameters/AcceptLanguage"
+        - name: key
+          in: path
+          description: The key of the filter to retrieve values for
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The values for the filter key
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ValueLabel"
+      security:
+        - discovery_auth:
+            - read:search-facets
+
+  /api/v1/g_variants:
+    post:
+      description: Search for allele frequencies
+      operationId: searchGenomicVariants
+      tags:
+        - g_variants
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GVariantSearchQuery"
+      responses:
+        "200":
+          description: A list of datasets matching the search criteria
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/GVariantsSearchResponse"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Dataset not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        default:
+          description: Unexpected error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  parameters:
+    AcceptLanguage:
+      name: Accept-Language
+      in: header
+      description: Preferred language for the response
+      required: false
+      schema:
+        type: string
+        example: en
+  securitySchemes:
+    discovery_auth:
+      type: oauth2
+      description: This API uses OAuth 2 with the implicit grant flow.
+      flows:
+        authorizationCode:
+          tokenUrl: https://api.example.com/oauth2/token
+          authorizationUrl: https://api.example.com/oauth2/authorize
+          scopes:
+            read:datasets: read datasets
+  schemas:
+    DatasetSearchQuery:
+      type: object
+      properties:
+        query:
+          type: string
+          title: Solr search query
+        facets:
+          type: array
+          title: Facets
+          items:
+            $ref: "#/components/schemas/DatasetSearchQueryFacet"
+        sort:
+          type: string
+          title: Sorting of search results
+          default: "score desc, metadata_modified desc"
+        rows:
+          type: integer
+          title: Max number of rows to return
+          default: 10
+          minimum: 0
+          maximum: 1000
+        start:
+          type: integer
+          title: Offset in the complete result set
+          default: 0
+          minimum: 0
+        operator:
+          allOf:
+            - $ref: "#/components/schemas/QueryOperator"
+            - title: Ckan query operator
+              default: OR
+        includeBeacon:
+          type: boolean
+          title: Include Beacon Network in search
+          description: |
+            Whether to include Beacon Network results in the search.
+            - true (default): Search both CKAN and Beacon, return intersection with record counts
+            - false: Search CKAN only (faster, no Beacon query, no record counts)
+
+            For backward compatibility, if not provided, defaults to true.
+          default: true
+    DatasetSearchQueryFacet:
+      type: object
+      properties:
+        source:
+          type: string
+          title: Facet source
+        type:
+          $ref: "#/components/schemas/FilterType"
+        key:
+          type: string
+          title: Facet key
+        value:
+          type: string
+          title: Facet value
+        operator:
+          $ref: "#/components/schemas/Operator"
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/QueryEntry"
+      required:
+        - source
+        - type
+        - label
+    FilterType:
+      type: string
+      enum:
+        - DROPDOWN
+        - FREE_TEXT
+        - ENTRIES
+        - DATETIME
+        - NUMBER
+      title: Filter type
+    Operator:
+      default: "="
+      description: Defines how the value relates to the field `id`.
+      enum:
+        - "="
+        - "<"
+        - ">"
+        - "!"
+        - ">="
+        - "<="
+      example: ">"
+      type: string
+    QueryEntry:
+      properties:
+        key:
+          type: string
+          title: label
+        value:
+          type: string
+          title: value
+      required:
+        - key
+        - value
+    QueryOperator:
+      type: string
+      enum:
+        - OR
+        - AND
+      title: Query operator
+    SearchedDataset:
+      type: object
+      properties:
+        id:
+          type: string
+          title: Identifier
+        identifier:
+          type: string
+          title: Identifier
+        title:
+          type: string
+          title: Title
+        datasetType:
+          type: string
+          title: Dataset type
+        description:
+          type: string
+          title: Description
+        publishers:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+        themes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+          title: Themes
+        keywords:
+          type: array
+          items:
+            type: string
+          title: Keywords
+        catalogue:
+          type: string
+          title: Catalogue
+        modifiedAt:
+          type: string
+          format: date-time
+          title: Dataset modified at
+        createdAt:
+          type: string
+          format: date-time
+          title: Metadata for dataset created at
+        accessRights:
+          $ref: "#/components/schemas/ValueLabel"
+        conformsTo:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+          title: Conforms To
+        numberOfUniqueIndividuals:
+          type: integer
+          minimum: 0
+        temporalCoverage:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimeWindow"
+        temporalCoverageStart:
+          type: string
+          format: date-time
+          description: Earliest available temporal coverage start across all periods.
+        temporalCoverageEnd:
+          type: string
+          format: date-time
+          description: Latest available temporal coverage end across all periods.
+        recordsCount:
+          type: integer
+          title: Records count
+        distributionsCount:
+          type: integer
+          title: Distributions count
+        inSeriesCount:
+          type: integer
+          title: Dataset series count
+        isSeries:
+          type: boolean
+          title: Whether this result is a dataset series
+      required:
+        - id
+        - title
+        - description
+    DatasetsSearchResponse:
+      type: object
+      properties:
+        count:
+          type: integer
+          description: The number of results found
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchedDataset"
+        facets:
+          type: array
+          description: Refreshed filter facets for the current result set
+          items:
+            $ref: "#/components/schemas/Filter"
+        beaconError:
+          type: string
+          description: Error message if beacon query failed
+    RetrievedDataset:
+      type: object
+      properties:
+        id:
+          type: string
+          title: Dataset internal ID
+        identifier:
+          type: string
+          title: Identifier
+        title:
+          type: string
+          title: Title
+        isSeries:
+          type: boolean
+          title: Whether this record is a dataset series
+        description:
+          type: string
+          title: Description
+        helpText:
+          type: object
+          title: Help text
+          additionalProperties:
+            $ref: "#/components/schemas/HelpText"
+        version:
+          type: string
+          title: Version
+          description: Version number or other version designation of the dataset.
+        ownerOrg:
+          type: string
+          title: Owner Organization
+          description: The CKAN organization the dataset belongs to.
+        themes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        contacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/ContactPoint"
+        datasetRelationships:
+          type: array
+          items:
+            $ref: "#/components/schemas/DatasetRelationEntry"
+        dataDictionary:
+          type: array
+          items:
+            $ref: "#/components/schemas/DatasetDictionaryEntry"
+        catalogue:
+          type: string
+          title: Catalogue
+        createdAt:
+          type: string
+          format: date-time
+          title: Dataset created at
+        modifiedAt:
+          type: string
+          format: date-time
+          title: Dataset modified at
+        url:
+          type: string
+          title: Dataset URL
+          deprecated: true
+          description: "Deprecated: the first entry of urls. Kept so that clients of the single value keep working; use urls."
+        urls:
+          type: array
+          title: Dataset URLs
+          description: Landing pages of the dataset.
+          items:
+            type: string
+        languages:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        creators:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+        publishers:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+        hasVersions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+          deprecated: true
+        accessRights:
+          $ref: "#/components/schemas/ValueLabel"
+        status:
+          $ref: "#/components/schemas/ValueLabel"
+        conformsTo:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+          deprecated: true
+        keywords:
+          type: array
+          items:
+            type: string
+        provenance:
+          type: string
+          title: Provenance
+        spatial:
+          $ref: "#/components/schemas/ValueLabel"
+        distributions:
+          type: array
+          items:
+            $ref: "#/components/schemas/RetrievedDistribution"
+          title: Distributions
+        dcatType:
+          $ref: "#/components/schemas/ValueLabel"
+        dcatTypes:
+          type: array
+          description: >-
+            Types of the dataset. Replaces dcatType, which is deprecated and holds the first entry
+            (dcatType keeps a plain reference so that its type stays the same for clients).
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        # Below are properties from HealthDCAT
+        publisherCoverage:
+          type: array
+          items:
+            type: string
+        trustedDataHolder:
+          type: boolean
+        hdab:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+        # Below are properties that only HealthDCAT-AP R8 defines. They are empty when the CKAN
+        # deployment does not use that profile.
+        alternativeTitle:
+          type: array
+          items:
+            type: string
+        hasStructuredData:
+          type: boolean
+        relatedResource:
+          type: array
+          items:
+            type: string
+        source:
+          type: array
+          items:
+            type: string
+        custodian:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+        hdabCoordinator:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+        variables:
+          type: array
+          description: The variables of a structured dataset, as table groups of tables and columns.
+          items:
+            $ref: "#/components/schemas/VariableGroup"
+        spatialCoverage:
+          type: array
+          description: A geographic region that is covered by the dataset.
+          items:
+            $ref: "#/components/schemas/SpatialCoverage"
+        spatialResolutionInMeters:
+          type: number
+          format: float
+          description: Minimum spatial separation resolvable in a dataset, measured in meters.
+        temporalCoverage:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimeWindow"
+        temporalResolution:
+          type: string
+        populationCoverage:
+          type: string
+        retentionPeriod:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimeWindow"
+        purpose:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        legalBasis:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        applicableLegislation:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        healthTheme:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        healthCategory:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        maxTypicalAge:
+          type: integer
+        minTypicalAge:
+          type: integer
+        numberOfRecords:
+          type: integer
+        numberOfUniqueIndividuals:
+          type: integer
+        analytics:
+          type: array
+          items:
+            $ref: "#/components/schemas/RetrievedDistribution"
+        samples:
+          type: array
+          items:
+            $ref: "#/components/schemas/RetrievedDistribution"
+        codeValues:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        codingSystem:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        alternateIdentifier:
+          type: array
+          items:
+            type: string
+        versionNotes:
+          type: string
+        qualifiedRelation:
+          type: array
+          items:
+            type: object
+            properties:
+              relation:
+                type: string
+                deprecated: true
+                description: "Deprecated: the first entry of relations. Kept so that clients of the single value keep working; use relations."
+              relations:
+                type: array
+                items:
+                  type: string
+              role:
+                $ref: "#/components/schemas/ValueLabel"
+              roles:
+                type: array
+                description: >-
+                  Roles of the relation. Replaces role, which is deprecated and holds the first entry.
+                items:
+                  $ref: "#/components/schemas/ValueLabel"
+        personalData:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        homepage:
+          type: string
+        uri:
+          type: string
+        documentation:
+          type: array
+          items:
+            type: string
+        frequency:
+          $ref: "#/components/schemas/ValueLabel"
+        inSeries:
+          type: array
+          items:
+            $ref: "#/components/schemas/DatasetSeries"
+        isReferencedBy:
+          type: array
+          items:
+            type: string
+        provenanceActivity:
+          type: array
+          items:
+            type: object
+            properties:
+              dct_type:
+                type: string
+              label:
+                type: string
+              seeAlso:
+                type: string
+              startedAtTime:
+                type: string
+              wasAssociatedWith:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Agent"
+        qualityAnnotation:
+          type: array
+          items:
+            type: object
+            properties:
+              body:
+                $ref: "#/components/schemas/ValueLabel"
+              motivatedBy:
+                $ref: "#/components/schemas/ValueLabel"
+              target:
+                type: string
+        qualifiedAttribution:
+          type: array
+          items:
+            $ref: "#/components/schemas/QualifiedAttribution"
+      required:
+        - id
+        - title
+        - description
+    DatasetSeries:
+      type: object
+      properties:
+        id:
+          type: string
+          title: Dataset internal ID
+        identifier:
+          type: string
+          title: Identifier
+        title:
+          type: string
+          title: Title
+        description:
+          type: string
+          title: Description
+        applicableLegislation:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        contacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/ContactPoint"
+        frequency:
+          $ref: "#/components/schemas/ValueLabel"
+        spatial:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        modified:
+          type: string
+          format: date-time
+        publishers:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+        issued:
+          type: string
+          format: date-time
+        temporalCoverage:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimeWindow"
+      required:
+        - id
+        - title
+    RetrievedDistribution:
+      type: object
+      properties:
+        accessUrl:
+          type: string
+          title: Access URL
+          deprecated: true
+          description: "Deprecated: the first entry of accessUrls. Kept so that clients of the single value keep working; use accessUrls."
+        accessUrls:
+          type: array
+          title: Access URLs
+          items:
+            type: string
+        applicableLegislation:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        byteSize:
+          type: integer
+          format: int64
+          minimum: 0
+        checksum:
+          type: string
+        checksumAlgorithm:
+          $ref: "#/components/schemas/ValueLabel"
+        compressionFormat:
+          $ref: "#/components/schemas/ValueLabel"
+        description:
+          type: string
+          title: Description
+        documentation:
+          type: array
+          items:
+            type: string
+        downloadUrl:
+          type: string
+          title: Download URL
+          deprecated: true
+          description: "Deprecated: the first entry of downloadUrls. Kept so that clients of the single value keep working; use downloadUrls."
+        downloadUrls:
+          type: array
+          title: Download URLs
+          items:
+            type: string
+        hasPolicy:
+          type: string
+          description: IRI of the ODRL policy of the distribution (HealthDCAT-AP R8).
+        format:
+          $ref: "#/components/schemas/ValueLabel"
+        languages:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        license:
+          $ref: "#/components/schemas/ValueLabel"
+        conformsTo:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        mediaType:
+          $ref: "#/components/schemas/ValueLabel"
+        modifiedAt:
+          type: string
+          format: date-time
+          title: Distribution modified at
+        packagingFormat:
+          $ref: "#/components/schemas/ValueLabel"
+        createdAt:
+          type: string
+          format: date-time
+          title: Distribution created at
+        retentionPeriod:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimeWindow"
+        rights:
+          type: string
+          deprecated: true
+          description: >-
+            Deprecated: the label (the text, or the IRI when there is no text) of the first entry of
+            rightsStatements. Kept so that clients of the single text keep working; use
+            rightsStatements.
+        rightsStatements:
+          type: array
+          description: >-
+            Rights statements. The value is the IRI of the statement, or its text when it has no IRI
+            (a deployment whose profile holds one rights text returns one statement with the text as
+            both value and label).
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        status:
+          $ref: "#/components/schemas/ValueLabel"
+        temporalResolution:
+          type: string
+        title:
+          type: string
+          title: Title
+        availability:
+          type: string
+        id:
+          type: string
+          title: Distribution internal ID
+        spatialResolutionInMeters:
+          type: number
+          format: float
+        accessService:
+          type: array
+          title: Access service
+          items:
+            type: object
+            properties:
+              accessRights:
+                $ref: "#/components/schemas/ValueLabel"
+              applicableLegislation:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ValueLabel"
+              conformsTo:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ValueLabel"
+              contact:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ContactPoint"
+              creator:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Agent"
+              rights:
+                type: array
+                items:
+                  type: string
+              description:
+                type: string
+                nullable: true
+              documentation:
+                type: array
+                items:
+                  type: string
+              endpointDescription:
+                type: string
+              endpoint_url:
+                type: array
+                items:
+                  type: string
+              format:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ValueLabel"
+              id:
+                type: string
+                title: Data service internal ID
+                nullable: true
+              keywords:
+                type: array
+                items:
+                  type: string
+              landingPage:
+                type: array
+                items:
+                  type: string
+              languages:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ValueLabel"
+              license:
+                $ref: "#/components/schemas/ValueLabel"
+              modified:
+                type: string
+                format: date-time
+              publisher:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Agent"
+              servesDataset:
+                type: array
+                items:
+                  type: string
+              theme:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ValueLabel"
+              title:
+                type: string
+              hvdCategory:
+                type: array
+                description: A data category defined in the High Value Dataset Implementing Regulation.
+                items:
+                  $ref: "#/components/schemas/ValueLabel"
+            required:
+              - id
+              - title
+              - description
+
+      required:
+        - id
+        - title
+        - description
+
+    ValueLabel:
+      properties:
+        value:
+          type: string
+          title: value
+        label:
+          type: string
+          title: label
+        count:
+          type: integer
+          title: count
+      required:
+        - value
+        - label
+    HelpText:
+      type: object
+      title: Help text
+      properties:
+        text:
+          type: string
+          title: Text
+        link:
+          $ref: "#/components/schemas/HelpTextLink"
+      required:
+        - link
+    HelpTextLink:
+      type: object
+      title: Help text link
+      properties:
+        label:
+          type: array
+          title: Label
+          items:
+            type: string
+        value:
+          type: array
+          title: Value
+          items:
+            type: string
+      required:
+        - label
+        - value
+    ContactPoint:
+      properties:
+        name:
+          type: string
+          title: name
+        email:
+          type: string
+          title: email
+        url:
+          type: array
+          title: url
+          description: URLs for more information about the contact point.
+          items:
+            type: string
+        identifier:
+          type: string
+          title: identifier
+          description: Unique identifier for the contact point.
+    OpeningHours:
+      properties:
+        description:
+          type: string
+        frequency:
+          type: array
+          items:
+            type: string
+    VariableGroup:
+      properties:
+        title:
+          type: string
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/VariableTable"
+    VariableTable:
+      properties:
+        title:
+          type: string
+        keyword:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+        columns:
+          type: array
+          items:
+            $ref: "#/components/schemas/VariableColumn"
+    VariableColumn:
+      properties:
+        name:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        datatype:
+          type: string
+        propertyUrl:
+          type: string
+    Agent:
+      properties:
+        uri:
+          type: string
+          title: uri
+        name:
+          type: string
+          title: name
+        email:
+          type: string
+          title: email
+          deprecated: true
+          description: "Deprecated: the first entry of emails. Kept so that clients of the single value keep working; use emails."
+        emails:
+          type: array
+          title: emails
+          items:
+            type: string
+        url:
+          type: string
+          title: url
+          deprecated: true
+          description: "Deprecated: the first entry of urls. Kept so that clients of the single value keep working; use urls."
+        urls:
+          type: array
+          title: urls
+          items:
+            type: string
+        telephone:
+          type: array
+          title: telephone
+          items:
+            type: string
+        openingHours:
+          type: array
+          items:
+            $ref: "#/components/schemas/OpeningHours"
+        specialOpeningHours:
+          type: array
+          items:
+            $ref: "#/components/schemas/OpeningHours"
+        homepage:
+          type: string
+          title: homepage
+          description: Homepage URL for the agent.
+        type:
+          $ref: "#/components/schemas/ValueLabel"
+        publisherNote:
+          type: string
+          title: publisher note
+          description: A description of the activities of the agent.
+        publisherType:
+          type: array
+          title: publisher type
+          description: Type of organisation of the agent.
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        identifier:
+          type: array
+          title: identifier
+          items:
+            type: string
+        country:
+          type: array
+          description: Countries associated with the agent.
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        actedOnBehalfOf:
+          type: array
+          description: Organization the agent acted on behalf of.
+          items:
+            $ref: "#/components/schemas/Agent"
+        spatial:
+          type: array
+          description: Publisher spatial coverage.
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+      required:
+        - name
+    DatasetRelationEntry:
+      properties:
+        relation:
+          type: string
+          title: relation
+        target:
+          type: string
+          title: target
+      required:
+        - target
+        - relation
+    DatasetDictionaryEntry:
+      properties:
+        name:
+          type: string
+          title: name
+        type:
+          type: string
+          title: type
+        description:
+          type: string
+          title: description
+      required:
+        - name
+        - type
+        - description
+    TimeWindow:
+      properties:
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+    SpatialCoverage:
+      type: object
+      properties:
+        uri:
+          $ref: "#/components/schemas/ValueLabel"
+        text:
+          type: string
+          description: Label
+        geom:
+          type: string
+          description: Geometry
+        bbox:
+          type: string
+          description: Bounding Box
+        centroid:
+          type: string
+          description: Centroid
+    Filter:
+      type: object
+      properties:
+        source:
+          type: string
+          title: Filter source
+        group:
+          type: string
+          title: Filter group
+        type:
+          $ref: "#/components/schemas/FilterType"
+        key:
+          type: string
+          title: Key
+        label:
+          type: string
+          title: Label
+        helpText:
+          $ref: "#/components/schemas/HelpText"
+        values:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+          title: values
+        range:
+          $ref: "#/components/schemas/FilterRange"
+        operators:
+          type: array
+          items:
+            $ref: "#/components/schemas/Operator"
+          default:
+            - "="
+            - ">"
+            - "<"
+            - ">="
+            - "<="
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/FilterEntry"
+          title: entries
+      required:
+        - source
+        - type
+        - key
+        - label
+    FilterRange:
+      type: object
+      properties:
+        min:
+          type: string
+          title: minimum value supported by the filter
+        max:
+          type: string
+          title: maximum value supported by the filter
+    FilterEntry:
+      type: object
+      properties:
+        key:
+          type: string
+          title: id
+        label:
+          type: string
+          title: label
+      required:
+        - key
+        - label
+    ErrorResponse:
+      type: object
+      properties:
+        title:
+          type: string
+          title: Error title
+        status:
+          type: integer
+          title: Error status
+        detail:
+          type: string
+          title: Error detail
+      required:
+        - title
+        - status
+    GVariantSearchQuery:
+      type: object
+      properties:
+        params:
+          $ref: "#/components/schemas/GVariantSearchQueryParams"
+    GVariantSearchQueryParams:
+      type: object
+      properties:
+        referenceName:
+          type: string
+          title: Reference Name
+          description: Optional chromosome name/identifier.
+          example: "21"
+        start:
+          type: array
+          title: Start Position
+          description: Optional array of start positions on the reference sequence
+          items:
+            type: integer
+          example: [9411448]
+        end:
+          type: array
+          title: End Position
+          description: Array of end positions on the reference sequence (can be null)
+          items:
+            type: integer
+          nullable: true
+        referenceBases:
+          type: string
+          title: Reference Bases
+          description: Optional reference allele sequence.
+          example: "G"
+        alternateBases:
+          type: string
+          title: Alternate Bases
+          description: Optional alternate allele sequence.
+          example: "T"
+        assemblyId:
+          type: string
+          title: Assembly ID
+          description: Optional reference genome assembly identifier (e.g., "GRCh37", "GRCh38").
+          example: "GRCh37"
+        sex:
+          type: string
+          title: Sex
+          description: Optional sex filter (M or F).
+          example: "F"
+        countryOfBirth:
+          type: string
+          title: Country of Birth
+          description: Optional country of birth (2-letter ISO code).
+          example: "FR"
+    GVariantsSearchResponse:
+      type: object
+      properties:
+        beacon:
+          type: string
+          example: fi.csc.gdi-aggregate-beacon
+        dataset:
+          type: string
+          example: COVID_pop12_ita_2
+          deprecated: true
+          description: "This field is deprecated. Use datasetId instead."
+        datasetId:
+          type: string
+          description: The dataset identifier
+          example: GDID-italysub2-6666
+        population:
+          type: string
+          description: Population name in GoE format [COUNTRY]_[SEX] where COUNTRY is 2-letter ISO code and SEX is M or F. Examples FR_M, FR_F, FR, M, F
+          example: FR_M
+        referenceName:
+          type: string
+          description: Chromosome/contig for the matched variant.
+          example: "1"
+        start:
+          type: integer
+          description: Variant start coordinate reported by the Beacon.
+          example: 123456
+        end:
+          type: integer
+          description: Variant end coordinate reported by the Beacon.
+          example: 123457
+        referenceBases:
+          type: string
+          description: Reference allele for the matched variant.
+          example: "A"
+        alternateBases:
+          type: string
+          description: Alternate allele for the matched variant.
+          example: "G"
+        alleleCount:
+          type: number
+        alleleNumber:
+          type: number
+        alleleCountHomozygous:
+          type: number
+        alleleCountHeterozygous:
+          type: number
+        alleleCountHemizygous:
+          type: number
+        alleleFrequency:
+          type: number
+
+    QualifiedAttribution:
+      type: object
+      properties:
+        role:
+          $ref: "#/components/schemas/ValueLabel"
+        roles:
+          type: array
+          description: >-
+            Roles of the attribution. Replaces role, which is deprecated and holds the first entry.
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        agent:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
+
+    ProvenanceActivity:
+      type: object
+      properties:
+        dct_type:
+          type: string
+        label:
+          type: string
+        seeAlso:
+          type: string
+        startedAtTime:
+          type: string
+        wasAssociatedWith:
+          type: array
+          items:
+            $ref: "#/components/schemas/Agent"
