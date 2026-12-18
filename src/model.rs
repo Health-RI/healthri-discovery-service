@@ -601,14 +601,14 @@ pub struct Filter {
     pub label: Option<String>,
     #[serde(rename = "helpText", default, skip_serializing_if = "Option::is_none")]
     pub help_text: Option<HelpText>,
-    #[serde(rename = "values", default)]
-    pub values: Vec<ValueLabel>,
+    #[serde(rename = "values", default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<ValueLabel>>,
     #[serde(rename = "range", default, skip_serializing_if = "Option::is_none")]
     pub range: Option<FilterRange>,
     #[serde(rename = "operators", default, skip_serializing_if = "Option::is_none")]
     pub operators: Option<Vec<String>>,
-    #[serde(rename = "entries", default)]
-    pub entries: Vec<FilterEntry>,
+    #[serde(rename = "entries", default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<FilterEntry>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

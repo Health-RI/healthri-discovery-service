@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The filters of the catalogue: which facets of CKAN are offered, how they are grouped, and how the facets of an
+//! answer of CKAN become the filters of the API.
+//!
+//! Ported from `CkanSearchFacetsMapper`, `FilterHelpTextService` and `RetrieveFiltersQuery` of the Java discovery
+//! service. What is offered is configured; the defaults are those of that service.
+
+use std::env;
+
+use chrono::{DateTime, FixedOffset, Timelike};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use crate::ckan::Ckan;
+use crate::help;
+use crate::lenient::{get, integer, text};
+use crate::model::{Filter, FilterRange, ValueLabel};
+
+const CKAN_SOURCE: &str = "ckan";
+const DROPDOWN: &str = "DROPDOWN";
+const DATETIME: &str = "DATETIME";
+const NUMBER: &str = "NUMBER";
+const RANGE_OPERATORS: [&str; 5] = ["=", ">", "<", ">=", "<="];
+
+/// One filter of a group.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct FilterSpec {
+    pub key: String,
+    /// `DROPDOWN` (default), `DATETIME` or `NUMBER`.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// The facets that together make this filter, such as the minimum and the maximum of an age.
+    #[serde(rename = "rangeComposite")]
+    pub range_composite: Vec<String>,
+    /// The label of a filter that has no facet of its own to take a title from.
+    pub label: Option<String>,
+    /// The Solr field to ask min and max of, for filters whose range cannot come from the items of a facet.
+    #[serde(rename = "statsField")]
+    pub stats_field: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct FilterGroup {
+    pub key: String,
+    pub filters: Vec<FilterSpec>,
+}
+
+/// What the service offers as filters.
+///
+/// | variable | default | meaning |
+/// |---|---|---|
+/// | `DATASETS_FILTERS` | `access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title` | the facets asked of CKAN |
+/// | `DATASETS_FILTER_GROUPS` | one group `DEFAULT` with those facets | JSON: `[{"key":"…","filters":[{"key":"…","type":"DATETIME"}]}]` |
+/// | `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
+/// | `DATASETS_STATS_ENABLED` | `true` | ask CKAN for the min and max of the stats fields |
+#[derive(Debug, Clone)]
+pub struct DatasetSettings {
+    pub facets: Vec<String>,
+    pub no_group_key: String,
+    pub stats_enabled: bool,
+    pub groups: Vec<FilterGroup>,
+    /// The filter specs by key; a key listed twice keeps the last spec, in the position of the first.
+    metadata: Vec<(String, Metadata)>,
+}
+
+#[derive(Debug, Clone)]
+struct Metadata {
+    kind: String,
+    group: String,
+    range_composite: Vec<String>,
+    label: Option<String>,
+    stats_field: Option<String>,
+}
+
+const DEFAULT_FACETS: &str = "access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title";
+
+impl DatasetSettings {
+    pub fn from_env() -> Self {
+        let variable = |name: &str| env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let facets = split(&variable("DATASETS_FILTERS").unwrap_or_else(|| DEFAULT_FACETS.to_string()));
+        let groups = match variable("DATASETS_FILTER_GROUPS") {
+            Some(json) => serde_json::from_str(&json).unwrap_or_else(|error| {
+                tracing::error!("DATASETS_FILTER_GROUPS is not valid, the default groups are used: {error}");
+                default_groups()
+            }),
+            None => default_groups(),
+        };
+        let no_group_key = variable("DATASETS_NO_GROUP_KEY").unwrap_or_else(|| "NO_GROUP".to_string());
+        let stats_enabled = variable("DATASETS_STATS_ENABLED").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(true);
+        Self::new(facets, groups, no_group_key, stats_enabled)
+    }
+
+    pub fn new(facets: Vec<String>, groups: Vec<FilterGroup>, no_group_key: String, stats_enabled: bool) -> Self {
+        let mut metadata: Vec<(String, Metadata)> = Vec::new();
+        for group in &groups {
+            for filter in &group.filters {
+                let entry = Metadata {
+                    kind: filter.kind.clone().map(|k| k.to_uppercase()).unwrap_or_else(|| DROPDOWN.to_string()),
+                    group: group.key.clone(),
+                    range_composite: filter.range_composite.clone(),
+                    label: filter.label.clone(),
+                    stats_field: filter.stats_field.clone(),
+                };
+                match metadata.iter_mut().find(|(key, _)| *key == filter.key) {
+                    Some(existing) => existing.1 = entry,
+                    None => metadata.push((filter.key.clone(), entry)),
+                }
+            }
+        }
+        Self { facets, no_group_key, stats_enabled, groups, metadata }
+    }
+
+    fn metadata_of(&self, key: &str) -> Option<&Metadata> {
+        self.metadata.iter().find(|(k, _)| k == key).map(|(_, m)| m)
+    }
+
+    /// `["a","b"]`, the facets as CKAN wants them in `facet.field`.
+    pub fn selected_facet_field(&self) -> String {
+        field_list(&self.facets)
+    }
+
+    /// The stats fields of the filters that need them, in the shape of `stats.field`.
+    fn stats_fields(&self) -> Option<String> {
+        if !self.stats_enabled {
+            return None;
+        }
+        let mut fields: Vec<String> = Vec::new();
+        for (_, metadata) in &self.metadata {
+            if let Some(field) = &metadata.stats_field {
+                if !fields.contains(field) {
+                    fields.push(field.clone());
+                }
+            }
+        }
+        if fields.is_empty() {
+            None
+        } else {
+            Some(field_list(&fields))
+        }
+    }
+
+    /// Adds `stats` and `stats.field` to a request for CKAN when a configured filter needs them.
+    pub fn apply_stats(&self, request: &mut Map<String, Value>) {
+        if let Some(fields) = self.stats_fields() {
+            request.insert("stats".into(), json!(true));
+            request.insert("stats.field".into(), json!(fields));
+        }
+    }
+
+    /// The group a filter is offered in on the filters page.
+    pub fn group_of(&self, key: &str) -> String {
+        self.groups
+            .iter()
+            .find(|group| group.filters.iter().any(|filter| filter.key == key))
+            .map(|group| group.key.clone())
+            .unwrap_or_else(|| self.no_group_key.clone())
+    }
+
+    /// The filters of the answer of CKAN to a search: its `search_facets`, with the ranges from its `stats`.
+    pub fn map(&self, result: &Value) -> Vec<Filter> {
+        let empty = Map::new();
+        let facets = get(result, "search_facets").and_then(Value::as_object).unwrap_or(&empty);
+        let stats = get(result, "stats").and_then(|stats| get(stats, "stats_fields")).and_then(Value::as_object).unwrap_or(&empty);
+
+        let mut filters: Vec<Filter> = Vec::new();
+        let mut processed: Vec<String> = Vec::new();
+        for (key, facet) in facets {
+            if processed.contains(key) {
+                continue;
+            }
+            if let Some(filter) = self.filter(key, facet, facets, stats, &mut processed) {
+                put(&mut filters, filter);
+            }
+        }
+        for (key, metadata) in &self.metadata {
+            if metadata.kind == DATETIME || metadata.kind == NUMBER {
+                if filters.iter().all(|filter| filter.key.as_deref() != Some(key)) {
+                    filters.push(self.range_filter(key, None, metadata, stats));
+                }
+            }
+        }
+        filters
+    }
+
+    fn filter(
+        &self,
+        facet_key: &str,
+        facet: &Value,
+        facets: &Map<String, Value>,
+        stats: &Map<String, Value>,
+        processed: &mut Vec<String>,
+    ) -> Option<Filter> {
+        let mut key = facet_key.to_string();
+        let mut metadata = self.metadata_of(facet_key);
+        if metadata.is_none() {
+            // the facet may be a component of a range
+            if let Some((composite, component)) =
+                self.metadata.iter().find(|(_, m)| m.range_composite.iter().any(|c| c == facet_key))
+            {
+                key = composite.clone();
+                metadata = Some(component);
+            }
+        }
+        let mut items = items_of(facet);
+        if let Some(metadata) = metadata.filter(|m| !m.range_composite.is_empty()) {
+            // the items of the components are the items of the filter; its own title is kept
+            let mut merged = Vec::new();
+            for component in &metadata.range_composite {
+                if let Some(component_facet) = facets.get(component) {
+                    merged.extend(items_of(component_facet));
+                    processed.push(component.clone());
+                }
+            }
+            if !merged.is_empty() {
+                items = merged;
+            }
+        }
+        if let Some(metadata) = metadata {
+            if metadata.kind == DATETIME || metadata.kind == NUMBER {
+                return Some(self.range_filter_with(&key, Some(facet), &items, metadata, stats));
+            }
+        }
+        let kind = metadata.map(|m| m.kind.clone()).unwrap_or_else(|| DROPDOWN.to_string());
+        Some(Filter {
+            source: Some(CKAN_SOURCE.into()),
+            r#type: Some(kind),
+            key: Some(key),
+            label: label(Some(facet), metadata),
+            values: Some(items),
+            group: metadata.map(|m| m.group.clone()),
+            ..Default::default()
+        })
+    }
+
+    fn range_filter(&self, key: &str, facet: Option<&Value>, metadata: &Metadata, stats: &Map<String, Value>) -> Filter {
+        let items = facet.map(items_of).unwrap_or_default();
+        self.range_filter_with(key, facet, &items, metadata, stats)
+    }
+
+    fn range_filter_with(
+        &self,
+        key: &str,
+        facet: Option<&Value>,
+        items: &[ValueLabel],
+        metadata: &Metadata,
+        stats: &Map<String, Value>,
+    ) -> Filter {
+        let range = stats_range(metadata, stats).or_else(|| {
+            if metadata.kind == DATETIME {
+                date_time_range(items)
+            } else {
+                number_range(items)
+            }
+        });
+        Filter {
+            source: Some(CKAN_SOURCE.into()),
+            r#type: Some(metadata.kind.clone()),
+            key: Some(key.to_string()),
+            label: label(facet, Some(metadata)),
+            range,
+            operators: Some(RANGE_OPERATORS.iter().map(|o| o.to_string()).collect()),
+            group: Some(metadata.group.clone()),
+            ..Default::default()
+        }
+    }
+
+    /// The help texts of the filters, from CKAN. A failure leaves the filters without help texts.
+    pub async fn enrich(&self, ckan: &Ckan, language: Option<&str>, filters: &mut [Filter]) {
+        if filters.is_empty() {
+            return;
+        }
+        let mut keys: Vec<String> = Vec::new();
+        for filter in filters.iter() {
+            if let Some(key) = filter.key.as_deref().filter(|key| !key.trim().is_empty()) {
+                if !keys.iter().any(|k| k == key) {
+                    keys.push(key.to_string());
+                }
+            }
+        }
+        let help_texts = match ckan.filter_help_texts(language, &keys).await {
+            Ok(Value::Object(map)) => map,
+            Ok(_) => return,
+            Err(error) => {
+                tracing::warn!("Could not retrieve CKAN filter help texts: {error}");
+                return;
+            }
+        };
+        if help_texts.is_empty() {
+            return;
+        }
+        for filter in filters.iter_mut() {
+            let help = filter
+                .key
+                .as_deref()
+                .and_then(|key| help_texts.get(key))
+                .and_then(Value::as_str)
+                .map(|help| help.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|help| !help.is_empty());
+            filter.help_text = help.map(help::text_only);
+        }
+    }
+}
+
+fn default_groups() -> Vec<FilterGroup> {
+    let filter = |key: &str, kind: Option<&str>| FilterSpec { key: key.into(), kind: kind.map(String::from), ..Default::default() };
+    vec![FilterGroup {
+        key: "DEFAULT".into(),
+        filters: vec![
+            filter("access_rights", None),
+            filter("theme", None),
+            filter("tags", None),
+            filter("publisher_name", None),
+            filter("res_format", None),
+            filter("modified", Some("datetime")),
+            filter("number_of_records", Some("number")),
+            filter("vocab_in_series_title", None),
+        ],
+    }]
+}
+
+fn split(list: &str) -> Vec<String> {
+    list.split(',').map(|item| item.trim().to_string()).collect()
+}
+
+fn field_list(fields: &[String]) -> String {
+    format!("[\"{}\"]", fields.join("\",\""))
+}
+
+/// A filter replaces the one of its key, in its place.
+fn put(filters: &mut Vec<Filter>, filter: Filter) {
+    match filters.iter_mut().find(|existing| existing.key == filter.key) {
+        Some(existing) => *existing = filter,
+        None => filters.push(filter),
+    }
+}
+
+/// The values of a facet of CKAN: `name`, `display_name` and `count` of its items.
+pub fn items_of(facet: &Value) -> Vec<ValueLabel> {
+    get(facet, "items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| ValueLabel {
+                    value: text(get(item, "name")),
+                    label: text(get(item, "display_name")),
+                    count: integer(get(item, "count")),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The title of the facet, else the configured label; for a range made of several facets the configured label wins,
+/// as the title of one of the components says nothing of the whole.
+fn label(facet: Option<&Value>, metadata: Option<&Metadata>) -> Option<String> {
+    let configured = metadata.and_then(|m| m.label.clone());
+    if let (Some(metadata), Some(configured)) = (metadata, &configured) {
+        if !metadata.range_composite.is_empty() {
+            return Some(configured.clone());
+        }
+    }
+    facet.and_then(|facet| text(get(facet, "title"))).or(configured)
+}
+
+fn stats_range(metadata: &Metadata, stats: &Map<String, Value>) -> Option<FilterRange> {
+    let field = stats.get(metadata.stats_field.as_deref()?)?;
+    let min = text(get(field, "min"));
+    let max = text(get(field, "max"));
+    if min.is_none() && max.is_none() {
+        return None;
+    }
+    Some(FilterRange { min, max })
+}
+
+/// The earliest and the latest of the datetimes among the items, in the notation of Java's `OffsetDateTime`.
+fn date_time_range(items: &[ValueLabel]) -> Option<FilterRange> {
+    let dates: Vec<DateTime<FixedOffset>> = items
+        .iter()
+        .filter_map(|item| item.value.as_deref())
+        .filter_map(|value| DateTime::parse_from_rfc3339(value.trim()).ok())
+        .collect();
+    let min = dates.iter().min()?;
+    let max = dates.iter().max()?;
+    Some(FilterRange { min: Some(offset_date_time(min)), max: Some(offset_date_time(max)) })
+}
+
+/// `OffsetDateTime.toString()`: seconds and fractions only when they are not zero, `Z` for UTC.
+pub fn offset_date_time(date: &DateTime<FixedOffset>) -> String {
+    let mut out = date.format("%Y-%m-%dT%H:%M").to_string();
+    let nanos = date.nanosecond();
+    if date.second() > 0 || nanos > 0 {
+        out.push_str(&format!(":{:02}", date.second()));
+    }
+    if nanos > 0 {
+        if nanos % 1_000_000 == 0 {
+            out.push_str(&format!(".{:03}", nanos / 1_000_000));
+        } else if nanos % 1_000 == 0 {
+            out.push_str(&format!(".{:06}", nanos / 1_000));
+        } else {
+            out.push_str(&format!(".{nanos:09}"));
+        }
+    }
+    let offset = date.offset().local_minus_utc();
+    if offset == 0 {
+        out.push('Z');
+    } else {
+        let sign = if offset < 0 { '-' } else { '+' };
+        let offset = offset.abs();
+        out.push_str(&format!("{sign}{:02}:{:02}", offset / 3600, offset % 3600 / 60));
+        if offset % 60 != 0 {
+            out.push_str(&format!(":{:02}", offset % 60));
+        }
+    }
+    out
+}
+
+/// The smallest and the largest of the numbers among the items, as written.
+fn number_range(items: &[ValueLabel]) -> Option<FilterRange> {
+    let mut min: Option<(f64, String)> = None;
+    let mut max: Option<(f64, String)> = None;
+    for item in items {
+        let Some(raw) = item.value.as_deref().map(str::trim).filter(|v| !v.is_empty()) else { continue };
+        if !raw.chars().all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E')) {
+            continue;
+        }
+        let Ok(number) = raw.parse::<f64>() else { continue };
+        if min.as_ref().map_or(true, |(m, _)| number < *m) {
+            min = Some((number, raw.to_string()));
+        }
+        if max.as_ref().map_or(true, |(m, _)| number > *m) {
+            max = Some((number, raw.to_string()));
+        }
+    }
+    let (min, max) = (min.map(|m| m.1), max.map(|m| m.1));
+    if min.is_none() && max.is_none() {
+        return None;
+    }
+    Some(FilterRange { min, max })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> DatasetSettings {
+        DatasetSettings::new(split(DEFAULT_FACETS), default_groups(), "NO_GROUP".into(), true)
+    }
+
+    #[test]
+    fn selected_facets_are_a_json_list() {
+        assert_eq!(
+            DatasetSettings::new(vec!["a".into(), "b".into()], vec![], "NO_GROUP".into(), true).selected_facet_field(),
+            "[\"a\",\"b\"]"
+        );
+    }
+
+    #[test]
+    fn dropdown_facets_become_filters_with_values() {
+        let result = json!({"search_facets": {"theme": {"title": "Theme", "items": [{"name": "a", "display_name": "A", "count": 3}]}}});
+        let filters = settings().map(&result);
+        let theme = &filters[0];
+        assert_eq!(theme.key.as_deref(), Some("theme"));
+        assert_eq!(theme.label.as_deref(), Some("Theme"));
+        assert_eq!(theme.r#type.as_deref(), Some("DROPDOWN"));
+        assert_eq!(theme.group.as_deref(), Some("DEFAULT"));
+        assert_eq!(theme.values[0].count, Some(3));
+    }
+
+    #[test]
+    fn range_filters_missing_from_the_facets_are_added() {
+        let filters = settings().map(&json!({"search_facets": {}}));
+        let keys: Vec<_> = filters.iter().map(|f| f.key.clone().unwrap()).collect();
+        assert_eq!(keys, vec!["modified", "number_of_records"]);
+        assert_eq!(filters[0].operators.as_ref().unwrap().len(), 5);
+        assert!(filters[0].range.is_none());
+    }
+
+    #[test]
+    fn ranges_come_from_the_items() {
+        let result = json!({"search_facets": {
+            "modified": {"title": "Modified", "items": [
+                {"name": "2024-05-01T10:00:00+00:00", "display_name": "x", "count": 1},
+                {"name": "2023-01-01T00:00:00+00:00", "display_name": "y", "count": 1}]},
+            "number_of_records": {"title": "Records", "items": [
+                {"name": "10", "display_name": "10", "count": 1}, {"name": "2", "display_name": "2", "count": 1}]}
+        }});
+        let filters = settings().map(&result);
+        let modified = filters.iter().find(|f| f.key.as_deref() == Some("modified")).unwrap();
+        let range = modified.range.as_ref().unwrap();
+        assert_eq!(range.min.as_deref(), Some("2023-01-01T00:00Z"));
+        assert_eq!(range.max.as_deref(), Some("2024-05-01T10:00Z"));
+        let records = filters.iter().find(|f| f.key.as_deref() == Some("number_of_records")).unwrap();
+        assert_eq!(records.range.as_ref().unwrap().min.as_deref(), Some("2"));
+        assert_eq!(records.range.as_ref().unwrap().max.as_deref(), Some("10"));
+    }
+
+    #[test]
+    fn stats_win_over_the_items() {
+        let groups = vec![FilterGroup {
+            key: "G".into(),
+            filters: vec![FilterSpec {
+                key: "temporal_coverage".into(),
+                kind: Some("datetime".into()),
+                label: Some("Temporal coverage".into()),
+                stats_field: Some("temporal_coverage_range".into()),
+                ..Default::default()
+            }],
+        }];
+        let settings = DatasetSettings::new(vec!["x".into()], groups, "NO_GROUP".into(), true);
+        let mut request = Map::new();
+        settings.apply_stats(&mut request);
+        assert_eq!(request["stats.field"], json!("[\"temporal_coverage_range\"]"));
+        let result = json!({"search_facets": {}, "stats": {"stats_fields": {"temporal_coverage_range": {"min": "2000-01-01T00:00:00Z", "max": "2020-01-01T00:00:00Z"}}}});
+        let filters = settings.map(&result);
+        assert_eq!(filters[0].label.as_deref(), Some("Temporal coverage"));
+        assert_eq!(filters[0].range.as_ref().unwrap().max.as_deref(), Some("2020-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn components_of_a_range_are_merged_under_the_configured_label() {
+        let groups = vec![FilterGroup {
+            key: "G".into(),
+            filters: vec![FilterSpec {
+                key: "typical_age".into(),
+                kind: Some("number".into()),
+                range_composite: vec!["min_typical_age".into(), "max_typical_age".into()],
+                label: Some("Age".into()),
+                ..Default::default()
+            }],
+        }];
+        let settings = DatasetSettings::new(vec!["x".into()], groups, "NO_GROUP".into(), true);
+        let result = json!({"search_facets": {
+            "min_typical_age": {"title": "Min", "items": [{"name": "3", "display_name": "3", "count": 1}]},
+            "max_typical_age": {"title": "Max", "items": [{"name": "80", "display_name": "80", "count": 1}]}}});
+        let filters = settings.map(&result);
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0].key.as_deref(), Some("typical_age"));
+        assert_eq!(filters[0].label.as_deref(), Some("Age"));
+        assert_eq!(filters[0].range.as_ref().unwrap().min.as_deref(), Some("3"));
+        assert_eq!(filters[0].range.as_ref().unwrap().max.as_deref(), Some("80"));
+    }
+
+    #[test]
+    fn offset_date_times_are_written_like_java() {
+        let parse = |s| DateTime::parse_from_rfc3339(s).unwrap();
+        assert_eq!(offset_date_time(&parse("2024-05-01T10:00:00Z")), "2024-05-01T10:00Z");
+        assert_eq!(offset_date_time(&parse("2024-05-01T10:00:05.250+02:00")), "2024-05-01T10:00:05.250+02:00");
+    }
+
+    #[test]
+    fn a_filter_in_no_group_gets_the_default_key() {
+        assert_eq!(settings().group_of("theme"), "DEFAULT");
+        assert_eq!(settings().group_of("unknown"), "NO_GROUP");
+    }
+}

@@ -8,9 +8,13 @@
 //! | `DEFAULT_ACCEPT_LANGUAGE` | `en-GB` | language used when a request names none |
 //! | `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated |
 //! | `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
+//!
+//! The filters on offer are set with the `DATASETS_*` variables, see [`DatasetSettings`].
 
 use std::env;
 use std::time::Duration;
+
+use crate::filters::DatasetSettings;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -19,6 +23,7 @@ pub struct Config {
     pub default_language: Option<String>,
     pub cors_origins: Vec<String>,
     pub ckan_timeout: Duration,
+    pub datasets: DatasetSettings,
 }
 
 fn variable(name: &str) -> Option<String> {
@@ -42,6 +47,7 @@ impl Config {
                 .filter(|origin| !origin.is_empty())
                 .collect(),
             ckan_timeout: Duration::from_secs(variable("CKAN_TIMEOUT_SECONDS").and_then(|s| s.parse().ok()).unwrap_or(30)),
+            datasets: DatasetSettings::from_env(),
         }
     }
 }

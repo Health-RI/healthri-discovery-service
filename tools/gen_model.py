@@ -14,7 +14,7 @@ SKIP_PREFIXES = ("GVariant",)
 SPEC = "openapi/discovery.yaml"
 ALWAYS_PRESENT_LISTS = {"RetrievedDataset.keywords", "SearchedDataset.keywords"}
 # Lists that the discovery service this one replaces never fills (the mapping ignores them)
-OPTIONAL_LISTS = {"Agent.spatial"}
+OPTIONAL_LISTS = {"Agent.spatial", "Filter.values", "Filter.entries"}
 RUST_KEYWORDS = {"type", "match", "ref", "use", "mod", "fn", "self", "super", "in", "as"}
 
 

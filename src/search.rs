@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What a search asks CKAN: the free text and the facets of the client turned into the Solr parameters of
+//! `enhanced_package_search`.
+//!
+//! The rules are those of the Java discovery service this one replaces (`SolrQueryTextSanitizer`,
+//! `SolrFuzzySearchQueryBuilder`, `SolrSortQueryNormalizer`, `CkanFacetsQueryBuilder`), so that a client gets the
+//! same datasets for the same query.
+
+use chrono::{DateTime, Duration, NaiveDate};
+
+use crate::error::ApiError;
+use crate::model::{DatasetSearchQuery, DatasetSearchQueryFacet};
+
+const RESERVED_CHARACTERS: &str = "+-&|!(){}[]^~*?:\\/;";
+const CKAN_SOURCE: &str = "ckan";
+const TEMPORAL_COVERAGE_KEY: &str = "temporal_coverage";
+const TYPICAL_AGE_KEY: &str = "typical_age";
+const MIN_TYPICAL_AGE: &str = "min_typical_age";
+const MAX_TYPICAL_AGE: &str = "max_typical_age";
+
+const DATETIME: &str = "DATETIME";
+const NUMBER: &str = "NUMBER";
+const LOWER_OPERATORS: [&str; 2] = [">=", ">"];
+const UPPER_OPERATORS: [&str; 2] = ["<=", "<"];
+const EXACT_OPERATORS: [&str; 1] = ["="];
+
+/// Backslash-escapes the characters Solr reads as query syntax, so free text matches literally.
+/// Whitespace stays: escaping it would fuse the words of "colorectal cancer" into one term.
+pub fn escape(query: &str) -> String {
+    if query.trim().is_empty() {
+        return query.to_string();
+    }
+    let mut escaped = String::with_capacity(query.len() * 2);
+    for character in query.chars() {
+        if RESERVED_CHARACTERS.contains(character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// Appends Solr's fuzzy operator to each term so typos still match: a quarter of the length of the term in edits,
+/// at most two, over its real length (the escaping backslashes do not count). Numbers stay exact.
+pub fn apply_fuzzy(query: &str) -> String {
+    if query.trim().is_empty() {
+        return query.to_string();
+    }
+    let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r');
+    let mut result = String::with_capacity(query.len() + 8);
+    let mut term = String::new();
+    let flush = |term: &mut String, result: &mut String| {
+        if !term.is_empty() {
+            result.push_str(term);
+            result.push_str(&fuzzy_suffix(term));
+            term.clear();
+        }
+    };
+    for character in query.chars() {
+        if is_space(character) {
+            flush(&mut term, &mut result);
+            result.push(character);
+        } else {
+            term.push(character);
+        }
+    }
+    flush(&mut term, &mut result);
+    result
+}
+
+fn fuzzy_suffix(term: &str) -> String {
+    if term.chars().all(char::is_numeric) {
+        return String::new();
+    }
+    let mut length = 0;
+    let mut characters = term.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            if let Some(escaped) = characters.next() {
+                length += escaped.len_utf16();
+                continue;
+            }
+        }
+        length += character.len_utf16();
+    }
+    let edits = (length * 25 / 100).min(2);
+    if edits > 0 {
+        format!("~{edits}")
+    } else {
+        String::new()
+    }
+}
+
+/// Puts the `score` clause of a sort where relevance and the other criteria agree: after `title_string`, else
+/// before `metadata_modified`, else first.
+pub fn normalize_sort(sort: &str) -> String {
+    if sort.trim().is_empty() {
+        return sort.to_string();
+    }
+    let mut clauses: Vec<String> =
+        sort.split(',').map(str::trim).filter(|clause| !clause.is_empty()).map(String::from).collect();
+    let score = match index_of_field(&clauses, "score") {
+        Some(index) => clauses.remove(index),
+        None => "score desc".to_string(),
+    };
+    if let Some(index) = index_of_field(&clauses, "title_string") {
+        clauses.insert(index + 1, score);
+    } else if let Some(index) = index_of_field(&clauses, "metadata_modified") {
+        clauses.insert(index, score);
+    } else {
+        clauses.insert(0, score);
+    }
+    clauses.join(", ")
+}
+
+fn index_of_field(clauses: &[String], field: &str) -> Option<usize> {
+    clauses.iter().position(|clause| clause.split_whitespace().next() == Some(field))
+}
+
+/// The facets of the query that CKAN answers, as the `fq` of Solr: one clause per key, joined with `AND`; the
+/// values of a key are joined with the operator of the query.
+pub fn facet_query(query: &DatasetSearchQuery) -> String {
+    let operator = if query.operator.as_deref() == Some("AND") { " AND " } else { " OR " };
+    let mut keys: Vec<&str> = Vec::new();
+    for facet in ckan_facets(query) {
+        let key = facet.key.as_deref().unwrap_or_default();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys.iter()
+        .filter_map(|key| {
+            let facets: Vec<&DatasetSearchQueryFacet> =
+                ckan_facets(query).filter(|facet| facet.key.as_deref() == Some(*key)).collect();
+            clause(key, &facets, operator)
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn ckan_facets(query: &DatasetSearchQuery) -> impl Iterator<Item = &DatasetSearchQueryFacet> {
+    query.facets.iter().filter(|facet| {
+        facet.source.as_deref() == Some(CKAN_SOURCE) && facet.key.as_deref().is_some_and(|key| !key.trim().is_empty())
+    })
+}
+
+fn clause(key: &str, facets: &[&DatasetSearchQueryFacet], operator: &str) -> Option<String> {
+    if let Some(range) = date_time_clause(key, facets).or_else(|| number_clause(key, facets)) {
+        return Some(range);
+    }
+    let values: Vec<String> = facets
+        .iter()
+        .filter(|facet| !matches!(facet.r#type.as_deref(), Some(DATETIME) | Some(NUMBER)))
+        .filter_map(|facet| facet.value.as_deref())
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| format!("\"{value}\""))
+        .collect();
+    if values.is_empty() {
+        None
+    } else {
+        Some(format!("{key}:({})", values.join(operator)))
+    }
+}
+
+fn is_blank(value: &str) -> bool {
+    value.trim().is_empty()
+}
+
+/// The facet with the first of the operators, among those with a value.
+fn facet_with<'a>(
+    facets: &[&'a DatasetSearchQueryFacet],
+    operators: &[&str],
+) -> Option<&'a DatasetSearchQueryFacet> {
+    facets.iter().copied().find(|facet| {
+        facet.operator.as_deref().is_some_and(|operator| operators.contains(&operator))
+            && facet.value.as_deref().is_some_and(|value| !is_blank(value))
+    })
+}
+
+fn value_with(facets: &[&DatasetSearchQueryFacet], operators: &[&str]) -> Option<String> {
+    facet_with(facets, operators).and_then(|facet| facet.value.as_deref()).map(|value| value.trim().to_string())
+}
+
+// ---- datetimes ----
+
+struct Bound {
+    value: String,
+    inclusive: bool,
+}
+
+struct DayRange {
+    start: String,
+    end_exclusive: String,
+}
+
+/// `YYYY-MM-DD` as the day it names: from midnight UTC up to, not including, the midnight after.
+fn day_range(value: &str) -> Option<DayRange> {
+    let value = value.trim();
+    if value.len() != 10 {
+        return None;
+    }
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
+    let midnight = |date: NaiveDate| format!("{}T00:00:00Z", date.format("%Y-%m-%d"));
+    Some(DayRange { start: midnight(date), end_exclusive: midnight(date + Duration::days(1)) })
+}
+
+fn lower_bound(facet: &DatasetSearchQueryFacet) -> Bound {
+    let value = facet.value.as_deref().unwrap_or_default().trim().to_string();
+    let day = day_range(&value);
+    if facet.operator.as_deref() == Some(">") {
+        return match day {
+            Some(day) => Bound { value: day.end_exclusive, inclusive: true },
+            None => Bound { value, inclusive: false },
+        };
+    }
+    match day {
+        Some(day) => Bound { value: day.start, inclusive: true },
+        None => Bound { value, inclusive: true },
+    }
+}
+
+fn upper_bound(facet: &DatasetSearchQueryFacet) -> Bound {
+    let value = facet.value.as_deref().unwrap_or_default().trim().to_string();
+    let day = day_range(&value);
+    if facet.operator.as_deref() == Some("<") {
+        return match day {
+            Some(day) => Bound { value: day.start, inclusive: false },
+            None => Bound { value, inclusive: false },
+        };
+    }
+    match day {
+        Some(day) => Bound { value: day.end_exclusive, inclusive: false },
+        None => Bound { value, inclusive: true },
+    }
+}
+
+fn date_time_clause(key: &str, facets: &[&DatasetSearchQueryFacet]) -> Option<String> {
+    // The temporal coverage is not an `fq`: CKAN reads `ext_temporal_min` and `ext_temporal_max` and applies an
+    // intersection with its own range field.
+    if key == TEMPORAL_COVERAGE_KEY {
+        return None;
+    }
+    let facets: Vec<&DatasetSearchQueryFacet> =
+        facets.iter().copied().filter(|facet| facet.r#type.as_deref() == Some(DATETIME)).collect();
+    if facets.is_empty() {
+        return None;
+    }
+    let lower = facet_with(&facets, &LOWER_OPERATORS).map(lower_bound);
+    let upper = facet_with(&facets, &UPPER_OPERATORS).map(upper_bound);
+    let exact = value_with(&facets, &EXACT_OPERATORS);
+
+    if lower.is_some() || upper.is_some() {
+        let start_boundary = if lower.as_ref().is_some_and(|bound| !bound.inclusive) { "{" } else { "[" };
+        let end_boundary = if upper.as_ref().is_some_and(|bound| !bound.inclusive) { "}" } else { "]" };
+        let quoted = |bound: &Option<Bound>| match bound {
+            Some(bound) => format!("\"{}\"", bound.value),
+            None => "*".to_string(),
+        };
+        return Some(format!("{key}:{start_boundary}{} TO {}{end_boundary}", quoted(&lower), quoted(&upper)));
+    }
+    let exact = exact?;
+    Some(match day_range(&exact) {
+        Some(day) => format!("{key}:[\"{}\" TO \"{}\"}}", day.start, day.end_exclusive),
+        None => format!("{key}:(\"{exact}\")"),
+    })
+}
+
+/// The bounds of the temporal coverage the client asks for, to be passed to CKAN as `ext_temporal_min` and
+/// `ext_temporal_max`.
+pub fn temporal_coverage_bounds(query: &DatasetSearchQuery) -> Result<(Option<String>, Option<String>), ApiError> {
+    let facets: Vec<&DatasetSearchQueryFacet> = ckan_facets(query)
+        .filter(|facet| facet.key.as_deref() == Some(TEMPORAL_COVERAGE_KEY))
+        .filter(|facet| facet.r#type.as_deref() == Some(DATETIME))
+        .collect();
+    if facets.is_empty() {
+        return Ok((None, None));
+    }
+    let lower = facet_with(&facets, &LOWER_OPERATORS);
+    let upper = facet_with(&facets, &UPPER_OPERATORS);
+    let exact = facet_with(&facets, &EXACT_OPERATORS);
+
+    if lower.is_none() && upper.is_none() {
+        if let Some(exact) = exact {
+            let value = lower_bound(exact).value;
+            return Ok((Some(value.clone()), Some(value)));
+        }
+    }
+    let min = lower.map(|facet| lower_bound(facet).value);
+    let max = upper.map(|facet| upper_bound(facet).value);
+    if let (Some(min), Some(max)) = (&min, &max) {
+        let parse = |value: &str| {
+            DateTime::parse_from_rfc3339(value).map_err(|error| ApiError::Upstream(format!("Text '{value}' could not be parsed: {error}")))
+        };
+        if parse(min)? > parse(max)? {
+            return Err(ApiError::InvalidFacet("temporal_coverage: min date must be equal to or smaller than max date".into()));
+        }
+    }
+    Ok((min, max))
+}
+
+// ---- numbers ----
+
+fn number_clause(key: &str, facets: &[&DatasetSearchQueryFacet]) -> Option<String> {
+    let facets: Vec<&DatasetSearchQueryFacet> =
+        facets.iter().copied().filter(|facet| facet.r#type.as_deref() == Some(NUMBER)).collect();
+    if key == TYPICAL_AGE_KEY {
+        return typical_age_clause(&facets);
+    }
+    let lower = value_with(&facets, &LOWER_OPERATORS);
+    let upper = value_with(&facets, &UPPER_OPERATORS);
+    let exact = value_with(&facets, &EXACT_OPERATORS);
+    number_condition(key, lower, upper, exact)
+}
+
+fn number_condition(key: &str, lower: Option<String>, upper: Option<String>, exact: Option<String>) -> Option<String> {
+    if lower.is_some() || upper.is_some() {
+        let boundary = |value: &Option<String>| value.clone().filter(|v| !is_blank(v)).unwrap_or_else(|| "*".into());
+        return Some(format!("{key}:[{} TO {}]", boundary(&lower), boundary(&upper)));
+    }
+    exact.map(|exact| format!("{key}:({exact})"))
+}
+
+/// The typical age of a dataset is a range: it matches when it overlaps the range asked for, so the lower bound of
+/// the search is compared with the upper end of the dataset and the other way round.
+fn typical_age_clause(facets: &[&DatasetSearchQueryFacet]) -> Option<String> {
+    let lower = value_with(facets, &[">", ">="]);
+    let upper = value_with(facets, &["<=", "<"]);
+    match (&lower, &upper) {
+        (Some(_), None) => {
+            let (lower, upper, exact) = number_values(facets);
+            number_condition(MAX_TYPICAL_AGE, lower, upper, exact)
+        }
+        (None, Some(_)) => {
+            let (lower, upper, exact) = number_values(facets);
+            number_condition(MIN_TYPICAL_AGE, lower, upper, exact)
+        }
+        _ => {
+            let clauses: Vec<String> = [
+                upper.and_then(|upper| number_condition(MIN_TYPICAL_AGE, None, Some(upper), None)),
+                lower.and_then(|lower| number_condition(MAX_TYPICAL_AGE, Some(lower), None, None)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if clauses.is_empty() {
+                None
+            } else {
+                Some(clauses.join(" AND "))
+            }
+        }
+    }
+}
+
+fn number_values(facets: &[&DatasetSearchQueryFacet]) -> (Option<String>, Option<String>, Option<String>) {
+    (
+        value_with(facets, &LOWER_OPERATORS),
+        value_with(facets, &UPPER_OPERATORS),
+        value_with(facets, &EXACT_OPERATORS),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facet(key: &str, kind: &str, operator: &str, value: &str) -> DatasetSearchQueryFacet {
+        DatasetSearchQueryFacet {
+            source: Some("ckan".into()),
+            r#type: Some(kind.into()),
+            key: Some(key.into()),
+            value: Some(value.into()),
+            operator: Some(operator.into()),
+            entries: vec![],
+        }
+    }
+
+    fn query(facets: Vec<DatasetSearchQueryFacet>) -> DatasetSearchQuery {
+        DatasetSearchQuery { facets, ..Default::default() }
+    }
+
+    #[test]
+    fn escapes_reserved_characters_but_not_spaces() {
+        assert_eq!(escape("colorectal cancer"), "colorectal cancer");
+        assert_eq!(escape("a:b (c)"), "a\\:b \\(c\\)");
+        assert_eq!(escape("  "), "  ");
+    }
+
+    #[test]
+    fn fuzzy_edits_follow_the_unescaped_length() {
+        assert_eq!(apply_fuzzy("cancer"), "cancer~1");
+        assert_eq!(apply_fuzzy("colorectal cancer"), "colorectal~2 cancer~1");
+        assert_eq!(apply_fuzzy("rna 2024"), "rna 2024");
+        // `a\:b` is three characters long: no edit
+        assert_eq!(apply_fuzzy("a\\:b"), "a\\:b");
+        assert_eq!(apply_fuzzy(" cancer  "), " cancer~1  ");
+    }
+
+    #[test]
+    fn sort_gets_score_at_the_right_place() {
+        assert_eq!(normalize_sort("title_string asc"), "title_string asc, score desc");
+        assert_eq!(normalize_sort("metadata_modified desc"), "score desc, metadata_modified desc");
+        assert_eq!(normalize_sort("name asc"), "score desc, name asc");
+        assert_eq!(normalize_sort("metadata_modified desc, score asc"), "score asc, metadata_modified desc");
+        assert_eq!(normalize_sort(""), "");
+    }
+
+    #[test]
+    fn values_of_a_key_use_the_operator_of_the_query() {
+        let mut query = query(vec![
+            facet("theme", "DROPDOWN", "=", "a"),
+            facet("theme", "DROPDOWN", "=", "b"),
+            facet("tags", "DROPDOWN", "=", "x"),
+        ]);
+        assert_eq!(facet_query(&query), "theme:(\"a\" OR \"b\") AND tags:(\"x\")");
+        query.operator = Some("AND".into());
+        assert_eq!(facet_query(&query), "theme:(\"a\" AND \"b\") AND tags:(\"x\")");
+    }
+
+    #[test]
+    fn facets_of_other_sources_and_blank_values_are_left_out() {
+        let mut other = facet("theme", "DROPDOWN", "=", "a");
+        other.source = Some("beacon".into());
+        let blank = facet("tags", "DROPDOWN", "=", "  ");
+        assert_eq!(facet_query(&query(vec![other, blank])), "");
+    }
+
+    #[test]
+    fn dates_become_ranges() {
+        let q = query(vec![facet("modified", "DATETIME", ">=", "2024-01-02"), facet("modified", "DATETIME", "<", "2025-01-01")]);
+        assert_eq!(facet_query(&q), "modified:[\"2024-01-02T00:00:00Z\" TO \"2025-01-01T00:00:00Z\"}");
+        let q = query(vec![facet("modified", "DATETIME", ">", "2024-01-02")]);
+        assert_eq!(facet_query(&q), "modified:[\"2024-01-03T00:00:00Z\" TO *]");
+        let q = query(vec![facet("modified", "DATETIME", "<=", "2024-01-02T10:00:00Z")]);
+        assert_eq!(facet_query(&q), "modified:[* TO \"2024-01-02T10:00:00Z\"]");
+        let q = query(vec![facet("modified", "DATETIME", "=", "2024-01-02")]);
+        assert_eq!(facet_query(&q), "modified:[\"2024-01-02T00:00:00Z\" TO \"2024-01-03T00:00:00Z\"}");
+    }
+
+    #[test]
+    fn numbers_become_ranges() {
+        let q = query(vec![facet("number_of_records", "NUMBER", ">=", "5"), facet("number_of_records", "NUMBER", "<=", "9")]);
+        assert_eq!(facet_query(&q), "number_of_records:[5 TO 9]");
+        let q = query(vec![facet("number_of_records", "NUMBER", "=", "7")]);
+        assert_eq!(facet_query(&q), "number_of_records:(7)");
+    }
+
+    #[test]
+    fn typical_age_asks_for_an_overlap() {
+        let both = query(vec![facet("typical_age", "NUMBER", ">=", "18"), facet("typical_age", "NUMBER", "<=", "65")]);
+        assert_eq!(facet_query(&both), "min_typical_age:[* TO 65] AND max_typical_age:[18 TO *]");
+        let lower = query(vec![facet("typical_age", "NUMBER", ">=", "18")]);
+        assert_eq!(facet_query(&lower), "max_typical_age:[18 TO *]");
+        let upper = query(vec![facet("typical_age", "NUMBER", "<", "65")]);
+        assert_eq!(facet_query(&upper), "min_typical_age:[* TO 65]");
+    }
+
+    #[test]
+    fn temporal_coverage_goes_to_the_extension_parameters() {
+        let q = query(vec![
+            facet("temporal_coverage", "DATETIME", ">=", "2020-01-01"),
+            facet("temporal_coverage", "DATETIME", "<=", "2020-12-31"),
+        ]);
+        assert_eq!(facet_query(&q), "");
+        let (min, max) = temporal_coverage_bounds(&q).unwrap();
+        assert_eq!(min.as_deref(), Some("2020-01-01T00:00:00Z"));
+        assert_eq!(max.as_deref(), Some("2021-01-01T00:00:00Z"));
+
+        let exact = query(vec![facet("temporal_coverage", "DATETIME", "=", "2020-05-05")]);
+        let (min, max) = temporal_coverage_bounds(&exact).unwrap();
+        assert_eq!(min, max);
+    }
+
+    #[test]
+    fn temporal_coverage_with_min_after_max_is_refused() {
+        let q = query(vec![
+            facet("temporal_coverage", "DATETIME", ">=", "2022-01-01"),
+            facet("temporal_coverage", "DATETIME", "<=", "2020-12-31"),
+        ]);
+        assert!(matches!(temporal_coverage_bounds(&q), Err(ApiError::InvalidFacet(_))));
+    }
+}

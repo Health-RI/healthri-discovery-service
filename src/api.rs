@@ -6,9 +6,10 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::body::Bytes;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 
 use crate::ckan::Ckan;
 use crate::config::Config;
@@ -16,7 +17,8 @@ use crate::dataset;
 use crate::error::ApiError;
 use crate::help;
 use crate::lenient::{get as member, text};
-use crate::model::RetrievedDataset;
+use crate::model::{DatasetSearchQuery, DatasetsSearchResponse, Filter, RetrievedDataset, ValueLabel};
+use crate::search;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -27,7 +29,10 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         // `{id}.{format}` and `{id}` share a route: a dot in the segment names a serialization
+        .route("/api/v1/datasets/search", post(search_datasets))
         .route("/api/v1/datasets/{id_and_format}", get(retrieve_dataset_or_export))
+        .route("/api/v1/filters", get(retrieve_filters))
+        .route("/api/v1/filters/{key}/values", get(retrieve_filter_values))
         .with_state(state)
 }
 
@@ -142,4 +147,105 @@ async fn resolve_series(state: &AppState, reference: &str, language: Option<&str
             dataset::fallback_series(reference)
         }
     }
+}
+
+/// `POST /api/v1/datasets/search`
+async fn search_datasets(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Result<Response, ApiError> {
+    let query = parse_query(&body)?;
+    let language = preferred_language(&headers, &state.config);
+    Ok(Json(search_datasets_in_ckan(&state, &query, language.as_deref()).await?).into_response())
+}
+
+/// The query of the body. A `null` is as good as a missing member, as the clients of this API expect.
+fn parse_query(body: &[u8]) -> Result<DatasetSearchQuery, ApiError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(DatasetSearchQuery::default());
+    }
+    let value: Value = serde_json::from_slice(body).map_err(|error| ApiError::BadRequest(format!("Invalid JSON: {error}")))?;
+    serde_json::from_value(without_nulls(value)).map_err(|error| ApiError::BadRequest(format!("Invalid query: {error}")))
+}
+
+fn without_nulls(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, without_nulls(v))).collect()),
+        Value::Array(items) => Value::Array(items.into_iter().map(without_nulls).collect()),
+        other => other,
+    }
+}
+
+pub async fn search_datasets_in_ckan(
+    state: &AppState,
+    query: &DatasetSearchQuery,
+    language: Option<&str>,
+) -> Result<DatasetsSearchResponse, ApiError> {
+    let (temporal_min, temporal_max) = search::temporal_coverage_bounds(query)?;
+    let settings = &state.config.datasets;
+
+    let mut request = Map::new();
+    if let Some(text) = query.query.as_deref() {
+        request.insert("q".into(), json!(search::apply_fuzzy(&search::escape(text))));
+    }
+    request.insert("fq".into(), json!(search::facet_query(query)));
+    request.insert("sort".into(), json!(search::normalize_sort(query.sort.as_deref().unwrap_or("score desc, metadata_modified desc"))));
+    request.insert("rows".into(), json!(query.rows.unwrap_or(10)));
+    request.insert("start".into(), json!(query.start.unwrap_or(0)));
+    request.insert("facet.field".into(), json!(settings.selected_facet_field()));
+    request.insert("facet.limit".into(), json!(-1));
+    if let Some(min) = temporal_min {
+        request.insert("ext_temporal_min".into(), json!(min));
+    }
+    if let Some(max) = temporal_max {
+        request.insert("ext_temporal_max".into(), json!(max));
+    }
+    settings.apply_stats(&mut request);
+
+    let result = state.ckan.package_search(language, &Value::Object(request)).await?;
+    let results: Vec<_> = member(&result, "results")
+        .and_then(Value::as_array)
+        .map(|packages| packages.iter().map(dataset::searched_dataset).collect())
+        .unwrap_or_default();
+    let count = crate::lenient::integer(member(&result, "count")).unwrap_or(results.len() as i64);
+    let mut facets = settings.map(&result);
+    settings.enrich(&state.ckan, language, &mut facets).await;
+    Ok(DatasetsSearchResponse { count: Some(count), results, facets, beacon_error: None })
+}
+
+/// `GET /api/v1/filters`: the filters on offer, with their groups.
+async fn retrieve_filters(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<Filter>>, ApiError> {
+    let language = preferred_language(&headers, &state.config);
+    let settings = &state.config.datasets;
+    let mut request = Map::new();
+    request.insert("rows".into(), json!(0));
+    request.insert("start".into(), json!(0));
+    request.insert("facet.limit".into(), json!(-1));
+    request.insert("facet.field".into(), json!(settings.selected_facet_field()));
+    settings.apply_stats(&mut request);
+
+    let result = state.ckan.package_search(language.as_deref(), &Value::Object(request)).await?;
+    let mut filters = settings.map(&result);
+    settings.enrich(&state.ckan, language.as_deref(), &mut filters).await;
+    for filter in &mut filters {
+        filter.group = Some(settings.group_of(filter.key.as_deref().unwrap_or_default()));
+    }
+    Ok(Json(filters))
+}
+
+/// `GET /api/v1/filters/{key}/values`: every value a facet has, with its count.
+async fn retrieve_filter_values(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ValueLabel>>, ApiError> {
+    let language = preferred_language(&headers, &state.config);
+    let request = json!({
+        "facet.field": serde_json::to_string(&[&key]).unwrap_or_default(),
+        "rows": 0,
+        "facet.limit": -1,
+    });
+    let result = state.ckan.package_search(language.as_deref(), &request).await?;
+    let values = member(&result, "search_facets")
+        .and_then(|facets| member(facets, &key))
+        .map(crate::filters::items_of)
+        .unwrap_or_default();
+    Ok(Json(values))
 }

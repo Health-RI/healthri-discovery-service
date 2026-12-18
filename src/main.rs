@@ -7,9 +7,11 @@ mod ckan;
 mod config;
 mod dataset;
 mod error;
+mod filters;
 mod help;
 mod lenient;
 mod model;
+mod search;
 
 use std::sync::Arc;
 
