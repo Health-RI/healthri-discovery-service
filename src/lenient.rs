@@ -9,7 +9,7 @@
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, Timelike, TimeZone, Utc};
 use serde_json::Value;
 
-use crate::model::{Agent, ContactPoint, OpeningHours, SpatialCoverage, TimeWindow, ValueLabel};
+use crate::model::{Agent, ContactPoint, SpatialCoverage, TimeWindow, ValueLabel};
 
 pub type V<'a> = Option<&'a Value>;
 
@@ -41,7 +41,7 @@ pub fn text(value: V) -> Option<String> {
 }
 
 /// The items of a list field: a list, one value taken as a list of one, or `{}` taken as an empty list.
-fn items(value: V) -> Option<Vec<&Value>> {
+fn items(value: V<'_>) -> Option<Vec<&Value>> {
     match value? {
         Value::Null => None,
         Value::Array(list) => Some(list.iter().collect()),
@@ -64,26 +64,6 @@ pub fn integer(value: V) -> Option<i64> {
     match value? {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
         Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
-}
-
-pub fn float(value: V) -> Option<f32> {
-    match value? {
-        Value::Number(n) => n.as_f64().map(|f| f as f32),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
-}
-
-pub fn boolean(value: V) -> Option<bool> {
-    match value? {
-        Value::Bool(b) => Some(*b),
-        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        },
         _ => None,
     }
 }
@@ -271,17 +251,8 @@ pub fn contact_points(value: V) -> Option<Vec<ContactPoint>> {
                 email: text(get(item, "email")),
                 url: texts(get(item, "url")),
                 identifier: text(get(item, "identifier")),
+                uri: text(get(item, "uri")),
             })
-            .collect(),
-    )
-}
-
-fn opening_hours(value: V) -> Option<Vec<OpeningHours>> {
-    Some(
-        items(value)?
-            .into_iter()
-            .filter(|item| item.is_object())
-            .map(|item| OpeningHours { description: text(get(item, "description")), frequency: texts(get(item, "frequency")) })
             .collect(),
     )
 }
@@ -296,17 +267,11 @@ pub fn agent(value: &Value) -> Agent {
         emails: email.clone(),
         url: first(&url),
         urls: url.clone(),
-        telephone: texts(get(value, "telephone")),
-        opening_hours: opening_hours(get(value, "opening_hours")).unwrap_or_default(),
-        special_opening_hours: opening_hours(get(value, "special_opening_hours")).unwrap_or_default(),
-        homepage: text(get(value, "homepage")),
         r#type: value_label(get(value, "type")),
         publisher_note: text(get(value, "publisher_note")),
         publisher_type: value_labels(get(value, "publisher_type")).unwrap_or_default(),
         identifier: texts(get(value, "identifier")),
         country: value_labels(get(value, "country")).unwrap_or_default(),
-        acted_on_behalf_of: agents(get(value, "actedOnBehalfOf")).unwrap_or_default(),
-        spatial: None,
     }
 }
 

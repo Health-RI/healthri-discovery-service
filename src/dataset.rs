@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::lenient::{
-    agents, boolean, contact_points, date, first, first_value_label, float, get, integer, parse_date, rights,
+    agents, contact_points, date, first, first_value_label, get, integer, parse_date, rights,
     spatial_coverage, text, texts, time_windows, value_label, value_labels, V,
 };
 use crate::model::*;
@@ -144,7 +144,6 @@ pub fn searched_dataset(package: &Value) -> SearchedDataset {
         publishers: agents(get(package, "publisher")).unwrap_or_default(),
         themes: value_labels(get(package, "theme")).unwrap_or_default(),
         keywords: keywords(package),
-        catalogue: None,
         modified_at: date(get(package, "modified")),
         created_at: date(get(package, "issued")),
         access_rights: value_label(get(package, "access_rights")),
@@ -198,7 +197,7 @@ fn checksum_algorithm(resource: &Value) -> Option<ValueLabel> {
     })
 }
 
-fn list_of_objects(value: V) -> Vec<&Value> {
+fn list_of_objects(value: V<'_>) -> Vec<&Value> {
     match value {
         Some(Value::Array(list)) => list.iter().filter(|item| item.is_object()).collect(),
         Some(single @ Value::Object(map)) if !map.is_empty() => vec![single],
@@ -222,7 +221,6 @@ pub fn distribution(resource: &Value) -> RetrievedDistribution {
         documentation: texts(get(resource, "documentation")),
         download_url: first(&download_url),
         download_urls: download_url,
-        has_policy: text(get(resource, "has_policy")),
         format: value_label(get(resource, "format")),
         languages: value_labels(get(resource, "language")).unwrap_or_default(),
         license: value_label(get(resource, "license")),
@@ -239,7 +237,7 @@ pub fn distribution(resource: &Value) -> RetrievedDistribution {
         title: text(get(resource, "name")),
         availability: text(get(resource, "availability")),
         id: text(get(resource, "id")),
-        spatial_resolution_in_meters: float(get(resource, "spatial_resolution_in_meters")),
+        uri: text(get(resource, "uri")),
         access_service: access_services(get(resource, "access_services")).unwrap_or_default(),
     }
 }
@@ -254,6 +252,8 @@ fn access_services(value: V) -> Option<Vec<RetrievedDistributionAccessServiceIte
     Some(
         list.into_iter()
             .map(|service| RetrievedDistributionAccessServiceItem {
+                uri: text(get(service, "uri")),
+                alternate_identifier: alternate_identifiers(get(service, "alternate_identifier")).unwrap_or_default(),
                 access_rights: value_label(get(service, "access_rights")),
                 applicable_legislation: value_labels(get(service, "applicable_legislation")).unwrap_or_default(),
                 conforms_to: value_labels(get(service, "conforms_to")).unwrap_or_default(),
@@ -309,7 +309,7 @@ fn variables(value: V) -> Vec<VariableGroup> {
     groups.iter().filter(|g| g.is_object()).map(variable_group).collect()
 }
 
-fn objects(value: V) -> Vec<&Value> {
+fn objects(value: V<'_>) -> Vec<&Value> {
     match value {
         Some(Value::Array(list)) => list.iter().filter(|item| item.is_object()).collect(),
         _ => Vec::new(),
@@ -417,6 +417,7 @@ fn qualified_relations(value: V) -> Option<Vec<RetrievedDatasetQualifiedRelation
                 RetrievedDatasetQualifiedRelationItem {
                     relation: first(&relation),
                     relations: relation,
+                    uri: text(get(item, "uri")),
                     role: first_value_label(get(item, "role")),
                     roles: value_labels(get(item, "role")).unwrap_or_default(),
                 }
@@ -431,11 +432,7 @@ fn provenance_activities(value: V) -> Option<Vec<RetrievedDatasetProvenanceActiv
         list_of_objects(value)
             .into_iter()
             .map(|item| RetrievedDatasetProvenanceActivityItem {
-                dct_type: text(get(item, "dct_type")),
-                label: text(get(item, "label")),
-                see_also: text(get(item, "seeAlso")),
-                started_at_time: text(get(item, "startedAtTime")),
-                was_associated_with: agents(get(item, "wasAssociatedWith")).unwrap_or_default(),
+                dct_type: value_labels(get(item, "dct_type")).unwrap_or_default(),
             })
             .collect(),
     )
@@ -469,31 +466,65 @@ fn qualified_attributions(value: V) -> Option<Vec<QualifiedAttribution>> {
     )
 }
 
-fn relationship_entries(value: V) -> Option<Vec<DatasetRelationEntry>> {
-    value?;
+/// The dataset of the API, without its help texts and series: those need more calls to CKAN.
+/// The statements on how the dataset came to be. A statement is an object with a label, a text per language, or
+/// just a text.
+fn provenance(value: V) -> Option<Vec<RetrievedDatasetProvenanceItem>> {
+    let items: Vec<Value> = match value? {
+        Value::Array(list) => list.clone(),
+        Value::Object(map) if map.is_empty() => Vec::new(),
+        other => vec![other.clone()],
+    };
     Some(
-        list_of_objects(value)
-            .into_iter()
-            .map(|item| DatasetRelationEntry { relation: text(get(item, "relation")), target: text(get(item, "target")) })
-            .collect(),
-    )
-}
-
-fn dictionary_entries(value: V) -> Option<Vec<DatasetDictionaryEntry>> {
-    value?;
-    Some(
-        list_of_objects(value)
-            .into_iter()
-            .map(|item| DatasetDictionaryEntry {
-                name: text(get(item, "name")),
-                r#type: text(get(item, "type")),
-                description: text(get(item, "description")),
+        items
+            .iter()
+            .filter_map(|item| {
+                let label = match item {
+                    Value::Object(_) => text(get(item, "label")).or_else(|| translated(get(item, "label_translated"))),
+                    other => text(Some(other)),
+                };
+                label.filter(|l| !l.trim().is_empty()).map(|label| RetrievedDatasetProvenanceItem { label: Some(label) })
             })
             .collect(),
     )
 }
 
-/// The dataset of the API, without its help texts and series: those need more calls to CKAN.
+/// A text per language: the English one, else the first.
+fn translated(value: V) -> Option<String> {
+    match value? {
+        Value::Object(map) => map
+            .get("en")
+            .or_else(|| map.values().next())
+            .and_then(|v| text(Some(v)))
+            .filter(|t| !t.trim().is_empty()),
+        other => text(Some(other)),
+    }
+}
+
+/// Identifiers a dataset has elsewhere: a notation and the agency that issued it, or just a notation.
+fn alternate_identifiers(value: V) -> Option<Vec<AlternateIdentifier>> {
+    let items: Vec<Value> = match value? {
+        Value::Array(list) => list.clone(),
+        Value::Object(map) if map.is_empty() => Vec::new(),
+        other => vec![other.clone()],
+    };
+    Some(
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Value::Object(_) => Some(AlternateIdentifier {
+                    notation: text(get(item, "notation")),
+                    schema_agency: text(get(item, "schema_agency")),
+                }),
+                other => text(Some(other)).map(|notation| AlternateIdentifier {
+                    notation: Some(notation),
+                    schema_agency: None,
+                }),
+            })
+            .collect(),
+    )
+}
+
 pub fn retrieved_dataset(package: &Value) -> RetrievedDataset {
     let url = texts(get(package, "url"));
     let dcat_types = value_labels(get(package, "dcat_type"));
@@ -508,9 +539,6 @@ pub fn retrieved_dataset(package: &Value) -> RetrievedDataset {
         owner_org: text(get(package, "owner_org")),
         themes: value_labels(get(package, "theme")).unwrap_or_default(),
         contacts: contact_points(get(package, "contact")).unwrap_or_default(),
-        dataset_relationships: relationship_entries(get(package, "datasetRelationships")).unwrap_or_default(),
-        data_dictionary: dictionary_entries(get(package, "dataDictionary")).unwrap_or_default(),
-        catalogue: None,
         created_at: date(get(package, "issued")),
         modified_at: date(get(package, "modified")),
         url: first(&url),
@@ -523,23 +551,14 @@ pub fn retrieved_dataset(package: &Value) -> RetrievedDataset {
         status: value_label(get(package, "dataset_status")),
         conforms_to: value_labels(get(package, "conforms_to")).unwrap_or_default(),
         keywords: keywords(package),
-        provenance: text(get(package, "provenance")),
-        spatial: value_label(get(package, "spatial_uri")),
+        provenance: provenance(get(package, "provenance")).unwrap_or_default(),
         distributions: plain_resources(package).into_iter().map(distribution).collect(),
         dcat_type: first_value_label(get(package, "dcat_type")),
         dcat_types: dcat_types.unwrap_or_default(),
-        publisher_coverage: texts(get(package, "publisher_coverage")),
-        trusted_data_holder: boolean(get(package, "trusted_data_holder")),
-        hdab: agents(get(package, "hdab")).unwrap_or_default(),
         alternative_title: texts(get(package, "alternative_title")),
-        has_structured_data: boolean(get(package, "has_structured_data")),
-        related_resource: texts(get(package, "related_resource")),
         source: texts(get(package, "source")),
-        custodian: agents(get(package, "custodian")).unwrap_or_default(),
-        hdab_coordinator: agents(get(package, "hdab_coordinator")).unwrap_or_default(),
         variables: variables(get(package, "variables")),
         spatial_coverage: spatial_coverage(get(package, "spatial_coverage")).unwrap_or_default(),
-        spatial_resolution_in_meters: float(get(package, "spatial_resolution_in_meters")),
         temporal_coverage: time_windows(get(package, "temporal_coverage")).unwrap_or_default(),
         temporal_resolution: text(get(package, "temporal_resolution")),
         population_coverage: text(get(package, "population_coverage")),
@@ -548,7 +567,10 @@ pub fn retrieved_dataset(package: &Value) -> RetrievedDataset {
         legal_basis: value_labels(get(package, "legal_basis")).unwrap_or_default(),
         applicable_legislation: value_labels(get(package, "applicable_legislation")).unwrap_or_default(),
         health_theme: value_labels(get(package, "health_theme")).unwrap_or_default(),
-        health_category: value_labels(get(package, "health_category")).unwrap_or_default(),
+        has_topic: value_labels(get(package, "has_topic")).unwrap_or_default(),
+        measurement_technique: value_labels(get(package, "measurement_technique")).unwrap_or_default(),
+        anatomical_location_covered: value_labels(get(package, "anatomical_location_covered")).unwrap_or_default(),
+        health_condition_of_interest: value_labels(get(package, "health_condition_of_interest")).unwrap_or_default(),
         max_typical_age: integer(get(package, "max_typical_age")),
         min_typical_age: integer(get(package, "min_typical_age")),
         number_of_records: integer(get(package, "number_of_records")),
@@ -557,11 +579,10 @@ pub fn retrieved_dataset(package: &Value) -> RetrievedDataset {
         samples: resources_listed_in(package, "sample"),
         code_values: value_labels(get(package, "code_values")).unwrap_or_default(),
         coding_system: value_labels(get(package, "coding_system")).unwrap_or_default(),
-        alternate_identifier: texts(get(package, "alternate_identifier")),
+        alternate_identifier: alternate_identifiers(get(package, "alternate_identifier")).unwrap_or_default(),
         version_notes: text(get(package, "version_notes")),
         qualified_relation: qualified_relations(get(package, "qualified_relation")).unwrap_or_default(),
         personal_data: value_labels(get(package, "personal_data")).unwrap_or_default(),
-        homepage: text(get(package, "homepage")),
         uri: text(get(package, "uri")),
         documentation: texts(get(package, "documentation")),
         frequency: value_label(get(package, "frequency")),
@@ -570,5 +591,59 @@ pub fn retrieved_dataset(package: &Value) -> RetrievedDataset {
         provenance_activity: provenance_activities(get(package, "was_generated_by")).unwrap_or_default(),
         quality_annotation: quality_annotations(get(package, "quality_annotation")).unwrap_or_default(),
         qualified_attribution: qualified_attributions(get(package, "qualified_attribution")).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn health_ri_fields_are_lists_of_values() {
+        let package = json!({
+            "id": "1",
+            "has_topic": [{"name": "http://edamontology.org/topic_0622", "display_name": "Genomics", "count": null}],
+            "measurement_technique": "http://edamontology.org/topic_3673",
+        });
+        let dataset = retrieved_dataset(&package);
+        assert_eq!(dataset.has_topic[0].label.as_deref(), Some("Genomics"));
+        assert_eq!(dataset.measurement_technique[0].value.as_deref(), Some("http://edamontology.org/topic_3673"));
+        assert!(dataset.anatomical_location_covered.is_empty());
+    }
+
+    #[test]
+    fn alternate_identifiers_have_a_notation_and_an_agency() {
+        let package = json!({"id": "1", "alternate_identifier": [{"notation": "n1", "schema_agency": "agency"}, "n2"]});
+        let identifiers = retrieved_dataset(&package).alternate_identifier;
+        assert_eq!(identifiers[0].schema_agency.as_deref(), Some("agency"));
+        assert_eq!(identifiers[1].notation.as_deref(), Some("n2"));
+        assert_eq!(identifiers[1].schema_agency, None);
+    }
+
+    #[test]
+    fn provenance_is_a_list_of_labels() {
+        let package = json!({"id": "1", "provenance": [
+            {"label_translated": {"nl": "Handmatig", "en": "By hand"}},
+            {"label": "Stated"},
+            {"label_translated": {}}
+        ]});
+        let provenance = retrieved_dataset(&package).provenance;
+        let labels: Vec<_> = provenance.iter().map(|p| p.label.as_deref().unwrap()).collect();
+        assert_eq!(labels, vec!["By hand", "Stated"]);
+    }
+
+    #[test]
+    fn an_activity_has_a_list_of_types() {
+        let package = json!({"id": "1", "was_generated_by": [{"uri": "u", "dct_type": [{"name": "http://x/t", "display_name": "T"}]}]});
+        let activities = retrieved_dataset(&package).provenance_activity;
+        assert_eq!(activities[0].dct_type[0].label.as_deref(), Some("T"));
+    }
+
+    #[test]
+    fn a_contact_point_has_a_uri() {
+        let package = json!({"id": "1", "contact": [{"name": "n", "uri": "https://c"}]});
+        assert_eq!(retrieved_dataset(&package).contacts[0].uri.as_deref(), Some("https://c"));
     }
 }

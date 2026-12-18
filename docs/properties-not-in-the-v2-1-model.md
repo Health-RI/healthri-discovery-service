@@ -5,8 +5,11 @@ Health-RI v2.1 model). This service reads CKAN with the `health_ri_v2_1` profile
 property of the API that is filled from a CKAN field **outside the `health_ri_v2_1` schema**. None of them can have
 a value on a v2.1 catalogue. On the 98 records of the test catalogue none has one.
 
-Status: **proposal, not yet applied.** Today the service still returns them (always empty), so its output equals that
-of the Java service. Say which to keep and which to remove.
+Status: **applied.** The properties below are removed from the contract (`openapi/discovery.yaml`) and the service.
+Two groups were found after the first version of this list and removed with it: the activity properties of
+`provenanceActivity` (`label`, `seeAlso`, `startedAtTime`, `wasAssociatedWith`, not in the v2.1 `was_generated_by`),
+and `catalogue` of a search result. Against the Java service the output now differs only by these removals and by the
+additions at the end.
 
 How this was made: the schema of the test stack (`scheming_dataset_schema_show` for `dataset` and `dataset_series`)
 against every CKAN key the mapping reads (`src/dataset.rs`, `src/lenient.rs`), and the populated properties of all
@@ -51,20 +54,25 @@ The v2.1 agent has: `name`, `name_translated`, `email`, `identifier`, `uri`, `ur
 | `actedOnBehalfOf` | no | remove |
 | `spatial` | no (the Java service never fills it either) | remove |
 
-## Stays, but with another shape in v2.1
+## Reshaped for v2.1
 
-The Java service crashes on these three (HTTP 500) or cannot read them. They need the additive step, not a removal.
+The Java service answers HTTP 500 on these three; this one reads them.
 
-| API property | CKAN field | v2.1 shape |
+| API property | CKAN field | Shape in the API |
 |---|---|---|
-| `alternateIdentifier` | `alternate_identifier` | list of `{notation, schema_agency}` |
-| `provenance` | `provenance` | list of `{label_translated}` |
-| `provenanceActivity[].dctType` | `was_generated_by[].dct_type` | a list |
+| `alternateIdentifier` | `alternate_identifier` | list of `{notation, schemaAgency}` (was a list of texts) |
+| `provenance` | `provenance` | list of `{label}`, the label in the language of the request, else English (was a text) |
+| `provenanceActivity[].dctType` | `was_generated_by[].dct_type` | list of `{value, label}` (was `dct_type`, a text) |
 
-## In v2.1, not in the API yet (to add)
+## Added for v2.1
 
-`has_topic`, `measurement_technique`, `anatomical_location_covered`, `health_condition_of_interest`; the `uri` of a
-contact point; the second and further contact URLs.
+`hasTopic`, `measurementTechnique`, `anatomicalLocationCovered`, `healthConditionOfInterest` (lists of
+`{value, label}`, each with its help text); `uri` of a contact point, of a distribution, of an access service and of a
+qualified relation; `alternateIdentifier` of an access service. The help text of `status` now also comes from
+`dataset_status`.
+
+The harvester gives some nodes an `internalURI:…` URI. The service shows a URI as CKAN holds it.
+The second contact URL is lost in CKAN (ckanext-dcat), not in this service.
 
 ## Not touched
 

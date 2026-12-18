@@ -466,7 +466,7 @@ mod tests {
         assert_eq!(theme.label.as_deref(), Some("Theme"));
         assert_eq!(theme.r#type.as_deref(), Some("DROPDOWN"));
         assert_eq!(theme.group.as_deref(), Some("DEFAULT"));
-        assert_eq!(theme.values[0].count, Some(3));
+        assert_eq!(theme.values.as_ref().unwrap()[0].count, Some(3));
     }
 
     #[test]

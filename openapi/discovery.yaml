@@ -364,9 +364,6 @@ components:
           items:
             type: string
           title: Keywords
-        catalogue:
-          type: string
-          title: Catalogue
         modifiedAt:
           type: string
           format: date-time
@@ -470,17 +467,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ContactPoint"
-        datasetRelationships:
-          type: array
-          items:
-            $ref: "#/components/schemas/DatasetRelationEntry"
-        dataDictionary:
-          type: array
-          items:
-            $ref: "#/components/schemas/DatasetDictionaryEntry"
-        catalogue:
-          type: string
-          title: Catalogue
         createdAt:
           type: string
           format: date-time
@@ -531,10 +517,13 @@ components:
           items:
             type: string
         provenance:
-          type: string
-          title: Provenance
-        spatial:
-          $ref: "#/components/schemas/ValueLabel"
+          type: array
+          description: How the dataset came to be, as free text per statement.
+          items:
+            type: object
+            properties:
+              label:
+                type: string
         distributions:
           type: array
           items:
@@ -550,25 +539,9 @@ components:
           items:
             $ref: "#/components/schemas/ValueLabel"
         # Below are properties from HealthDCAT
-        publisherCoverage:
-          type: array
-          items:
-            type: string
-        trustedDataHolder:
-          type: boolean
-        hdab:
-          type: array
-          items:
-            $ref: "#/components/schemas/Agent"
         # Below are properties that only HealthDCAT-AP R8 defines. They are empty when the CKAN
         # deployment does not use that profile.
         alternativeTitle:
-          type: array
-          items:
-            type: string
-        hasStructuredData:
-          type: boolean
-        relatedResource:
           type: array
           items:
             type: string
@@ -576,14 +549,6 @@ components:
           type: array
           items:
             type: string
-        custodian:
-          type: array
-          items:
-            $ref: "#/components/schemas/Agent"
-        hdabCoordinator:
-          type: array
-          items:
-            $ref: "#/components/schemas/Agent"
         variables:
           type: array
           description: The variables of a structured dataset, as table groups of tables and columns.
@@ -594,10 +559,6 @@ components:
           description: A geographic region that is covered by the dataset.
           items:
             $ref: "#/components/schemas/SpatialCoverage"
-        spatialResolutionInMeters:
-          type: number
-          format: float
-          description: Minimum spatial separation resolvable in a dataset, measured in meters.
         temporalCoverage:
           type: array
           items:
@@ -626,7 +587,19 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ValueLabel"
-        healthCategory:
+        hasTopic:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        measurementTechnique:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        anatomicalLocationCovered:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValueLabel"
+        healthConditionOfInterest:
           type: array
           items:
             $ref: "#/components/schemas/ValueLabel"
@@ -657,7 +630,7 @@ components:
         alternateIdentifier:
           type: array
           items:
-            type: string
+            $ref: "#/components/schemas/AlternateIdentifier"
         versionNotes:
           type: string
         qualifiedRelation:
@@ -669,6 +642,8 @@ components:
                 type: string
                 deprecated: true
                 description: "Deprecated: the first entry of relations. Kept so that clients of the single value keep working; use relations."
+              uri:
+                type: string
               relations:
                 type: array
                 items:
@@ -685,8 +660,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ValueLabel"
-        homepage:
-          type: string
         uri:
           type: string
         documentation:
@@ -708,18 +681,11 @@ components:
           items:
             type: object
             properties:
-              dct_type:
-                type: string
-              label:
-                type: string
-              seeAlso:
-                type: string
-              startedAtTime:
-                type: string
-              wasAssociatedWith:
+              dctType:
                 type: array
+                description: Types of the activity.
                 items:
-                  $ref: "#/components/schemas/Agent"
+                  $ref: "#/components/schemas/ValueLabel"
         qualityAnnotation:
           type: array
           items:
@@ -829,9 +795,6 @@ components:
           title: Download URLs
           items:
             type: string
-        hasPolicy:
-          type: string
-          description: IRI of the ODRL policy of the distribution (HealthDCAT-AP R8).
         format:
           $ref: "#/components/schemas/ValueLabel"
         languages:
@@ -887,15 +850,22 @@ components:
         id:
           type: string
           title: Distribution internal ID
-        spatialResolutionInMeters:
-          type: number
-          format: float
+        uri:
+          type: string
+          title: uri
+          description: URI of the distribution.
         accessService:
           type: array
           title: Access service
           items:
             type: object
             properties:
+              uri:
+                type: string
+              alternateIdentifier:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AlternateIdentifier"
               accessRights:
                 $ref: "#/components/schemas/ValueLabel"
               applicableLegislation:
@@ -1027,11 +997,23 @@ components:
       required:
         - label
         - value
+    AlternateIdentifier:
+      type: object
+      description: An identifier a resource has elsewhere, and the agency that issued it.
+      properties:
+        notation:
+          type: string
+        schemaAgency:
+          type: string
     ContactPoint:
       properties:
         name:
           type: string
           title: name
+        uri:
+          type: string
+          title: uri
+          description: URI of the contact point.
         email:
           type: string
           title: email
@@ -1045,14 +1027,6 @@ components:
           type: string
           title: identifier
           description: Unique identifier for the contact point.
-    OpeningHours:
-      properties:
-        description:
-          type: string
-        frequency:
-          type: array
-          items:
-            type: string
     VariableGroup:
       properties:
         title:
@@ -1115,23 +1089,6 @@ components:
           title: urls
           items:
             type: string
-        telephone:
-          type: array
-          title: telephone
-          items:
-            type: string
-        openingHours:
-          type: array
-          items:
-            $ref: "#/components/schemas/OpeningHours"
-        specialOpeningHours:
-          type: array
-          items:
-            $ref: "#/components/schemas/OpeningHours"
-        homepage:
-          type: string
-          title: homepage
-          description: Homepage URL for the agent.
         type:
           $ref: "#/components/schemas/ValueLabel"
         publisherNote:
@@ -1154,44 +1111,8 @@ components:
           description: Countries associated with the agent.
           items:
             $ref: "#/components/schemas/ValueLabel"
-        actedOnBehalfOf:
-          type: array
-          description: Organization the agent acted on behalf of.
-          items:
-            $ref: "#/components/schemas/Agent"
-        spatial:
-          type: array
-          description: Publisher spatial coverage.
-          items:
-            $ref: "#/components/schemas/ValueLabel"
       required:
         - name
-    DatasetRelationEntry:
-      properties:
-        relation:
-          type: string
-          title: relation
-        target:
-          type: string
-          title: target
-      required:
-        - target
-        - relation
-    DatasetDictionaryEntry:
-      properties:
-        name:
-          type: string
-          title: name
-        type:
-          type: string
-          title: type
-        description:
-          type: string
-          title: description
-      required:
-        - name
-        - type
-        - description
     TimeWindow:
       properties:
         start:
@@ -1415,22 +1336,6 @@ components:
           items:
             $ref: "#/components/schemas/ValueLabel"
         agent:
-          type: array
-          items:
-            $ref: "#/components/schemas/Agent"
-
-    ProvenanceActivity:
-      type: object
-      properties:
-        dct_type:
-          type: string
-        label:
-          type: string
-        seeAlso:
-          type: string
-        startedAtTime:
-          type: string
-        wasAssociatedWith:
           type: array
           items:
             $ref: "#/components/schemas/Agent"

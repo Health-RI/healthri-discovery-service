@@ -65,8 +65,6 @@ pub struct SearchedDataset {
     pub themes: Vec<ValueLabel>,
     #[serde(rename = "keywords", default)]
     pub keywords: Vec<String>,
-    #[serde(rename = "catalogue", default, skip_serializing_if = "Option::is_none")]
-    pub catalogue: Option<String>,
     #[serde(rename = "modifiedAt", default, skip_serializing_if = "Option::is_none")]
     pub modified_at: Option<String>,
     #[serde(rename = "createdAt", default, skip_serializing_if = "Option::is_none")]
@@ -106,9 +104,17 @@ pub struct DatasetsSearchResponse {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RetrievedDatasetProvenanceItem {
+    #[serde(rename = "label", default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetrievedDatasetQualifiedRelationItem {
     #[serde(rename = "relation", default, skip_serializing_if = "Option::is_none")]
     pub relation: Option<String>,
+    #[serde(rename = "uri", default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
     #[serde(rename = "relations", default, skip_serializing_if = "Option::is_none")]
     pub relations: Option<Vec<String>>,
     #[serde(rename = "role", default, skip_serializing_if = "Option::is_none")]
@@ -119,16 +125,8 @@ pub struct RetrievedDatasetQualifiedRelationItem {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetrievedDatasetProvenanceActivityItem {
-    #[serde(rename = "dct_type", default, skip_serializing_if = "Option::is_none")]
-    pub dct_type: Option<String>,
-    #[serde(rename = "label", default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(rename = "seeAlso", default, skip_serializing_if = "Option::is_none")]
-    pub see_also: Option<String>,
-    #[serde(rename = "startedAtTime", default, skip_serializing_if = "Option::is_none")]
-    pub started_at_time: Option<String>,
-    #[serde(rename = "wasAssociatedWith", default)]
-    pub was_associated_with: Vec<Agent>,
+    #[serde(rename = "dctType", default)]
+    pub dct_type: Vec<ValueLabel>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -163,12 +161,6 @@ pub struct RetrievedDataset {
     pub themes: Vec<ValueLabel>,
     #[serde(rename = "contacts", default)]
     pub contacts: Vec<ContactPoint>,
-    #[serde(rename = "datasetRelationships", default)]
-    pub dataset_relationships: Vec<DatasetRelationEntry>,
-    #[serde(rename = "dataDictionary", default)]
-    pub data_dictionary: Vec<DatasetDictionaryEntry>,
-    #[serde(rename = "catalogue", default, skip_serializing_if = "Option::is_none")]
-    pub catalogue: Option<String>,
     #[serde(rename = "createdAt", default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(rename = "modifiedAt", default, skip_serializing_if = "Option::is_none")]
@@ -193,40 +185,22 @@ pub struct RetrievedDataset {
     pub conforms_to: Vec<ValueLabel>,
     #[serde(rename = "keywords", default)]
     pub keywords: Vec<String>,
-    #[serde(rename = "provenance", default, skip_serializing_if = "Option::is_none")]
-    pub provenance: Option<String>,
-    #[serde(rename = "spatial", default, skip_serializing_if = "Option::is_none")]
-    pub spatial: Option<ValueLabel>,
+    #[serde(rename = "provenance", default)]
+    pub provenance: Vec<RetrievedDatasetProvenanceItem>,
     #[serde(rename = "distributions", default)]
     pub distributions: Vec<RetrievedDistribution>,
     #[serde(rename = "dcatType", default, skip_serializing_if = "Option::is_none")]
     pub dcat_type: Option<ValueLabel>,
     #[serde(rename = "dcatTypes", default)]
     pub dcat_types: Vec<ValueLabel>,
-    #[serde(rename = "publisherCoverage", default, skip_serializing_if = "Option::is_none")]
-    pub publisher_coverage: Option<Vec<String>>,
-    #[serde(rename = "trustedDataHolder", default, skip_serializing_if = "Option::is_none")]
-    pub trusted_data_holder: Option<bool>,
-    #[serde(rename = "hdab", default)]
-    pub hdab: Vec<Agent>,
     #[serde(rename = "alternativeTitle", default, skip_serializing_if = "Option::is_none")]
     pub alternative_title: Option<Vec<String>>,
-    #[serde(rename = "hasStructuredData", default, skip_serializing_if = "Option::is_none")]
-    pub has_structured_data: Option<bool>,
-    #[serde(rename = "relatedResource", default, skip_serializing_if = "Option::is_none")]
-    pub related_resource: Option<Vec<String>>,
     #[serde(rename = "source", default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Vec<String>>,
-    #[serde(rename = "custodian", default)]
-    pub custodian: Vec<Agent>,
-    #[serde(rename = "hdabCoordinator", default)]
-    pub hdab_coordinator: Vec<Agent>,
     #[serde(rename = "variables", default)]
     pub variables: Vec<VariableGroup>,
     #[serde(rename = "spatialCoverage", default)]
     pub spatial_coverage: Vec<SpatialCoverage>,
-    #[serde(rename = "spatialResolutionInMeters", default, skip_serializing_if = "Option::is_none")]
-    pub spatial_resolution_in_meters: Option<f32>,
     #[serde(rename = "temporalCoverage", default)]
     pub temporal_coverage: Vec<TimeWindow>,
     #[serde(rename = "temporalResolution", default, skip_serializing_if = "Option::is_none")]
@@ -243,8 +217,14 @@ pub struct RetrievedDataset {
     pub applicable_legislation: Vec<ValueLabel>,
     #[serde(rename = "healthTheme", default)]
     pub health_theme: Vec<ValueLabel>,
-    #[serde(rename = "healthCategory", default)]
-    pub health_category: Vec<ValueLabel>,
+    #[serde(rename = "hasTopic", default)]
+    pub has_topic: Vec<ValueLabel>,
+    #[serde(rename = "measurementTechnique", default)]
+    pub measurement_technique: Vec<ValueLabel>,
+    #[serde(rename = "anatomicalLocationCovered", default)]
+    pub anatomical_location_covered: Vec<ValueLabel>,
+    #[serde(rename = "healthConditionOfInterest", default)]
+    pub health_condition_of_interest: Vec<ValueLabel>,
     #[serde(rename = "maxTypicalAge", default, skip_serializing_if = "Option::is_none")]
     pub max_typical_age: Option<i64>,
     #[serde(rename = "minTypicalAge", default, skip_serializing_if = "Option::is_none")]
@@ -261,16 +241,14 @@ pub struct RetrievedDataset {
     pub code_values: Vec<ValueLabel>,
     #[serde(rename = "codingSystem", default)]
     pub coding_system: Vec<ValueLabel>,
-    #[serde(rename = "alternateIdentifier", default, skip_serializing_if = "Option::is_none")]
-    pub alternate_identifier: Option<Vec<String>>,
+    #[serde(rename = "alternateIdentifier", default)]
+    pub alternate_identifier: Vec<AlternateIdentifier>,
     #[serde(rename = "versionNotes", default, skip_serializing_if = "Option::is_none")]
     pub version_notes: Option<String>,
     #[serde(rename = "qualifiedRelation", default)]
     pub qualified_relation: Vec<RetrievedDatasetQualifiedRelationItem>,
     #[serde(rename = "personalData", default)]
     pub personal_data: Vec<ValueLabel>,
-    #[serde(rename = "homepage", default, skip_serializing_if = "Option::is_none")]
-    pub homepage: Option<String>,
     #[serde(rename = "uri", default, skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
     #[serde(rename = "documentation", default, skip_serializing_if = "Option::is_none")]
@@ -319,6 +297,10 @@ pub struct DatasetSeries {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetrievedDistributionAccessServiceItem {
+    #[serde(rename = "uri", default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(rename = "alternateIdentifier", default)]
+    pub alternate_identifier: Vec<AlternateIdentifier>,
     #[serde(rename = "accessRights", default, skip_serializing_if = "Option::is_none")]
     pub access_rights: Option<ValueLabel>,
     #[serde(rename = "applicableLegislation", default)]
@@ -389,8 +371,6 @@ pub struct RetrievedDistribution {
     pub download_url: Option<String>,
     #[serde(rename = "downloadUrls", default, skip_serializing_if = "Option::is_none")]
     pub download_urls: Option<Vec<String>>,
-    #[serde(rename = "hasPolicy", default, skip_serializing_if = "Option::is_none")]
-    pub has_policy: Option<String>,
     #[serde(rename = "format", default, skip_serializing_if = "Option::is_none")]
     pub format: Option<ValueLabel>,
     #[serde(rename = "languages", default)]
@@ -423,8 +403,8 @@ pub struct RetrievedDistribution {
     pub availability: Option<String>,
     #[serde(rename = "id", default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(rename = "spatialResolutionInMeters", default, skip_serializing_if = "Option::is_none")]
-    pub spatial_resolution_in_meters: Option<f32>,
+    #[serde(rename = "uri", default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
     #[serde(rename = "accessService", default)]
     pub access_service: Vec<RetrievedDistributionAccessServiceItem>,
 }
@@ -456,23 +436,25 @@ pub struct HelpTextLink {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AlternateIdentifier {
+    #[serde(rename = "notation", default, skip_serializing_if = "Option::is_none")]
+    pub notation: Option<String>,
+    #[serde(rename = "schemaAgency", default, skip_serializing_if = "Option::is_none")]
+    pub schema_agency: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContactPoint {
     #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(rename = "uri", default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
     #[serde(rename = "email", default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     #[serde(rename = "url", default, skip_serializing_if = "Option::is_none")]
     pub url: Option<Vec<String>>,
     #[serde(rename = "identifier", default, skip_serializing_if = "Option::is_none")]
     pub identifier: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct OpeningHours {
-    #[serde(rename = "description", default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(rename = "frequency", default, skip_serializing_if = "Option::is_none")]
-    pub frequency: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -523,14 +505,6 @@ pub struct Agent {
     pub url: Option<String>,
     #[serde(rename = "urls", default, skip_serializing_if = "Option::is_none")]
     pub urls: Option<Vec<String>>,
-    #[serde(rename = "telephone", default, skip_serializing_if = "Option::is_none")]
-    pub telephone: Option<Vec<String>>,
-    #[serde(rename = "openingHours", default)]
-    pub opening_hours: Vec<OpeningHours>,
-    #[serde(rename = "specialOpeningHours", default)]
-    pub special_opening_hours: Vec<OpeningHours>,
-    #[serde(rename = "homepage", default, skip_serializing_if = "Option::is_none")]
-    pub homepage: Option<String>,
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub r#type: Option<ValueLabel>,
     #[serde(rename = "publisherNote", default, skip_serializing_if = "Option::is_none")]
@@ -541,28 +515,6 @@ pub struct Agent {
     pub identifier: Option<Vec<String>>,
     #[serde(rename = "country", default)]
     pub country: Vec<ValueLabel>,
-    #[serde(rename = "actedOnBehalfOf", default)]
-    pub acted_on_behalf_of: Vec<Agent>,
-    #[serde(rename = "spatial", default, skip_serializing_if = "Option::is_none")]
-    pub spatial: Option<Vec<ValueLabel>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DatasetRelationEntry {
-    #[serde(rename = "relation", default, skip_serializing_if = "Option::is_none")]
-    pub relation: Option<String>,
-    #[serde(rename = "target", default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DatasetDictionaryEntry {
-    #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    #[serde(rename = "description", default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -645,18 +597,4 @@ pub struct QualifiedAttribution {
     pub roles: Vec<ValueLabel>,
     #[serde(rename = "agent", default)]
     pub agent: Vec<Agent>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ProvenanceActivity {
-    #[serde(rename = "dct_type", default, skip_serializing_if = "Option::is_none")]
-    pub dct_type: Option<String>,
-    #[serde(rename = "label", default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(rename = "seeAlso", default, skip_serializing_if = "Option::is_none")]
-    pub see_also: Option<String>,
-    #[serde(rename = "startedAtTime", default, skip_serializing_if = "Option::is_none")]
-    pub started_at_time: Option<String>,
-    #[serde(rename = "wasAssociatedWith", default)]
-    pub was_associated_with: Vec<Agent>,
 }
