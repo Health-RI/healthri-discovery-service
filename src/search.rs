@@ -167,10 +167,7 @@ fn is_blank(value: &str) -> bool {
 }
 
 /// The facet with the first of the operators, among those with a value.
-fn facet_with<'a>(
-    facets: &[&'a DatasetSearchQueryFacet],
-    operators: &[&str],
-) -> Option<&'a DatasetSearchQueryFacet> {
+fn facet_with<'a>(facets: &[&'a DatasetSearchQueryFacet], operators: &[&str]) -> Option<&'a DatasetSearchQueryFacet> {
     facets.iter().copied().find(|facet| {
         facet.operator.as_deref().is_some_and(|operator| operators.contains(&operator))
             && facet.value.as_deref().is_some_and(|value| !is_blank(value))
@@ -289,10 +286,13 @@ pub fn temporal_coverage_bounds(query: &DatasetSearchQuery) -> Result<(Option<St
     let max = upper.map(|facet| upper_bound(facet).value);
     if let (Some(min), Some(max)) = (&min, &max) {
         let parse = |value: &str| {
-            DateTime::parse_from_rfc3339(value).map_err(|error| ApiError::Upstream(format!("Text '{value}' could not be parsed: {error}")))
+            DateTime::parse_from_rfc3339(value)
+                .map_err(|error| ApiError::Upstream(format!("Text '{value}' could not be parsed: {error}")))
         };
         if parse(min)? > parse(max)? {
-            return Err(ApiError::InvalidFacet("temporal_coverage: min date must be equal to or smaller than max date".into()));
+            return Err(ApiError::InvalidFacet(
+                "temporal_coverage: min date must be equal to or smaller than max date".into(),
+            ));
         }
     }
     Ok((min, max))
@@ -352,11 +352,7 @@ fn typical_age_clause(facets: &[&DatasetSearchQueryFacet]) -> Option<String> {
 }
 
 fn number_values(facets: &[&DatasetSearchQueryFacet]) -> (Option<String>, Option<String>, Option<String>) {
-    (
-        value_with(facets, &LOWER_OPERATORS),
-        value_with(facets, &UPPER_OPERATORS),
-        value_with(facets, &EXACT_OPERATORS),
-    )
+    (value_with(facets, &LOWER_OPERATORS), value_with(facets, &UPPER_OPERATORS), value_with(facets, &EXACT_OPERATORS))
 }
 
 #[cfg(test)]
@@ -426,7 +422,10 @@ mod tests {
 
     #[test]
     fn dates_become_ranges() {
-        let q = query(vec![facet("modified", "DATETIME", ">=", "2024-01-02"), facet("modified", "DATETIME", "<", "2025-01-01")]);
+        let q = query(vec![
+            facet("modified", "DATETIME", ">=", "2024-01-02"),
+            facet("modified", "DATETIME", "<", "2025-01-01"),
+        ]);
         assert_eq!(facet_query(&q), "modified:[\"2024-01-02T00:00:00Z\" TO \"2025-01-01T00:00:00Z\"}");
         let q = query(vec![facet("modified", "DATETIME", ">", "2024-01-02")]);
         assert_eq!(facet_query(&q), "modified:[\"2024-01-03T00:00:00Z\" TO *]");
@@ -438,7 +437,10 @@ mod tests {
 
     #[test]
     fn numbers_become_ranges() {
-        let q = query(vec![facet("number_of_records", "NUMBER", ">=", "5"), facet("number_of_records", "NUMBER", "<=", "9")]);
+        let q = query(vec![
+            facet("number_of_records", "NUMBER", ">=", "5"),
+            facet("number_of_records", "NUMBER", "<=", "9"),
+        ]);
         assert_eq!(facet_query(&q), "number_of_records:[5 TO 9]");
         let q = query(vec![facet("number_of_records", "NUMBER", "=", "7")]);
         assert_eq!(facet_query(&q), "number_of_records:(7)");

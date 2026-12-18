@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::lenient::{
-    agents, contact_points, date, first, first_value_label, get, integer, parse_date, rights,
-    spatial_coverage, text, texts, time_windows, value_label, value_labels, V,
+    agents, contact_points, date, first, first_value_label, get, integer, parse_date, rights, spatial_coverage, text,
+    texts, time_windows, value_label, value_labels, V,
 };
 use crate::model::*;
 
@@ -301,6 +301,15 @@ fn resolved_text(item: &Value, plain: &str, translated: &str) -> Option<String> 
     trim_to_none(plain.or_else(|| translated_text(get(item, translated))))
 }
 
+/// Like `resolved_text`, for a text that is Markdown: its white space is part of it (four spaces start a code
+/// block), so it is handed on as it is, and only a text that is blank is no text.
+fn resolved_markdown(item: &Value, plain: &str, translated: &str) -> Option<String> {
+    text(get(item, plain))
+        .filter(|t| non_blank(t))
+        .or_else(|| translated_text(get(item, translated)))
+        .filter(|t| non_blank(t))
+}
+
 fn variables(value: V) -> Vec<VariableGroup> {
     let groups = match value {
         Some(Value::Array(list)) => list,
@@ -336,7 +345,7 @@ fn variable_column(column: &Value) -> VariableColumn {
     VariableColumn {
         name: text(get(column, "name")),
         title: resolved_text(column, "title", "title_translated"),
-        description: resolved_text(column, "description", "description_translated"),
+        description: resolved_markdown(column, "description", "description_translated"),
         datatype: text(get(column, "datatype")),
         property_url: text(get(column, "property_url")),
     }
@@ -398,11 +407,7 @@ pub fn fallback_series(reference: &str) -> DatasetSeries {
 
 /// The series references of a package that name a series.
 pub fn series_references(package: &Value) -> Vec<String> {
-    texts(get(package, "in_series"))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|reference| non_blank(reference))
-        .collect()
+    texts(get(package, "in_series")).unwrap_or_default().into_iter().filter(|reference| non_blank(reference)).collect()
 }
 
 // --- the retrieved dataset ------------------------------------------------------------------------------------
@@ -483,7 +488,9 @@ fn provenance(value: V) -> Option<Vec<RetrievedDatasetProvenanceItem>> {
                     Value::Object(_) => text(get(item, "label")).or_else(|| translated(get(item, "label_translated"))),
                     other => text(Some(other)),
                 };
-                label.filter(|l| !l.trim().is_empty()).map(|label| RetrievedDatasetProvenanceItem { label: Some(label) })
+                label
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|label| RetrievedDatasetProvenanceItem { label: Some(label) })
             })
             .collect(),
     )
@@ -492,11 +499,9 @@ fn provenance(value: V) -> Option<Vec<RetrievedDatasetProvenanceItem>> {
 /// A text per language: the English one, else the first.
 fn translated(value: V) -> Option<String> {
     match value? {
-        Value::Object(map) => map
-            .get("en")
-            .or_else(|| map.values().next())
-            .and_then(|v| text(Some(v)))
-            .filter(|t| !t.trim().is_empty()),
+        Value::Object(map) => {
+            map.get("en").or_else(|| map.values().next()).and_then(|v| text(Some(v))).filter(|t| !t.trim().is_empty())
+        }
         other => text(Some(other)),
     }
 }
@@ -516,10 +521,8 @@ fn alternate_identifiers(value: V) -> Option<Vec<AlternateIdentifier>> {
                     notation: text(get(item, "notation")),
                     schema_agency: text(get(item, "schema_agency")),
                 }),
-                other => text(Some(other)).map(|notation| AlternateIdentifier {
-                    notation: Some(notation),
-                    schema_agency: None,
-                }),
+                other => text(Some(other))
+                    .map(|notation| AlternateIdentifier { notation: Some(notation), schema_agency: None }),
             })
             .collect(),
     )

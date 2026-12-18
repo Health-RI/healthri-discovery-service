@@ -350,6 +350,7 @@ components:
         description:
           type: string
           title: Description
+          description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         publishers:
           type: array
           items:
@@ -446,6 +447,7 @@ components:
         description:
           type: string
           title: Description
+          description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         helpText:
           type: object
           title: Help text
@@ -524,6 +526,7 @@ components:
             properties:
               label:
                 type: string
+                description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         distributions:
           type: array
           items:
@@ -567,6 +570,7 @@ components:
           type: string
         populationCoverage:
           type: string
+          description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         retentionPeriod:
           type: array
           items:
@@ -633,6 +637,7 @@ components:
             $ref: "#/components/schemas/AlternateIdentifier"
         versionNotes:
           type: string
+          description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         qualifiedRelation:
           type: array
           items:
@@ -720,6 +725,7 @@ components:
         description:
           type: string
           title: Description
+          description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         applicableLegislation:
           type: array
           items:
@@ -781,6 +787,7 @@ components:
         description:
           type: string
           title: Description
+          description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         documentation:
           type: array
           items:
@@ -891,12 +898,14 @@ components:
               description:
                 type: string
                 nullable: true
+                description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
               documentation:
                 type: array
                 items:
                   type: string
               endpointDescription:
                 type: string
+                description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
               endpoint_url:
                 type: array
                 items:
@@ -1057,6 +1066,7 @@ components:
           type: string
         description:
           type: string
+          description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         datatype:
           type: string
         propertyUrl:
@@ -1094,7 +1104,7 @@ components:
         publisherNote:
           type: string
           title: publisher note
-          description: A description of the activities of the agent.
+          description: A description of the activities of the agent. Markdown.
         publisherType:
           type: array
           title: publisher type

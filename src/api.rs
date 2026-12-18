@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::body::Bytes;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Map, Value};
@@ -29,6 +29,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         // `{id}.{format}` and `{id}` share a route: a dot in the segment names a serialization
+        .route("/health", get(health))
         .route("/api/v1/datasets/search", post(search_datasets))
         .route("/api/v1/datasets/{id_and_format}", get(retrieve_dataset_or_export))
         .route("/api/v1/filters", get(retrieve_filters))
@@ -49,9 +50,8 @@ pub fn preferred_language(headers: &HeaderMap, config: &Config) -> Option<String
                 if tag.is_empty() {
                     return None;
                 }
-                let weight = parts
-                    .find_map(|p| p.trim().strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()))
-                    .unwrap_or(1.0);
+                let weight =
+                    parts.find_map(|p| p.trim().strip_prefix("q=").and_then(|q| q.parse::<f32>().ok())).unwrap_or(1.0);
                 Some((weight, position, tag))
             })
             .collect();
@@ -87,11 +87,8 @@ async fn export_dataset(state: &AppState, id: &str, format: &str, headers: &Head
         other => return Err(ApiError::BadRequest(format!("Unsupported format: {other}"))),
     };
     let authorization = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let body = state
-        .ckan
-        .export(id, format, authorization)
-        .await?
-        .ok_or_else(|| ApiError::DatasetNotFound(id.to_string()))?;
+    let body =
+        state.ckan.export(id, format, authorization).await?.ok_or_else(|| ApiError::DatasetNotFound(id.to_string()))?;
     let disposition = format!("attachment; filename=\"{id}.{format}\"");
     let mut response = (StatusCode::OK, body).into_response();
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -101,12 +98,13 @@ async fn export_dataset(state: &AppState, id: &str, format: &str, headers: &Head
     Ok(response)
 }
 
-pub async fn retrieve_dataset(state: &AppState, id: &str, language: Option<&str>) -> Result<RetrievedDataset, ApiError> {
-    let package = state
-        .ckan
-        .package_show(id, language)
-        .await?
-        .ok_or_else(|| ApiError::DatasetNotFound(id.to_string()))?;
+pub async fn retrieve_dataset(
+    state: &AppState,
+    id: &str,
+    language: Option<&str>,
+) -> Result<RetrievedDataset, ApiError> {
+    let package =
+        state.ckan.package_show(id, language).await?.ok_or_else(|| ApiError::DatasetNotFound(id.to_string()))?;
 
     let mut mapped = dataset::retrieved_dataset(&package);
 
@@ -161,13 +159,17 @@ fn parse_query(body: &[u8]) -> Result<DatasetSearchQuery, ApiError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(DatasetSearchQuery::default());
     }
-    let value: Value = serde_json::from_slice(body).map_err(|error| ApiError::BadRequest(format!("Invalid JSON: {error}")))?;
-    serde_json::from_value(without_nulls(value)).map_err(|error| ApiError::BadRequest(format!("Invalid query: {error}")))
+    let value: Value =
+        serde_json::from_slice(body).map_err(|error| ApiError::BadRequest(format!("Invalid JSON: {error}")))?;
+    serde_json::from_value(without_nulls(value))
+        .map_err(|error| ApiError::BadRequest(format!("Invalid query: {error}")))
 }
 
 fn without_nulls(value: Value) -> Value {
     match value {
-        Value::Object(map) => Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, without_nulls(v))).collect()),
+        Value::Object(map) => {
+            Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, without_nulls(v))).collect())
+        }
         Value::Array(items) => Value::Array(items.into_iter().map(without_nulls).collect()),
         other => other,
     }
@@ -186,7 +188,10 @@ pub async fn search_datasets_in_ckan(
         request.insert("q".into(), json!(search::apply_fuzzy(&search::escape(text))));
     }
     request.insert("fq".into(), json!(search::facet_query(query)));
-    request.insert("sort".into(), json!(search::normalize_sort(query.sort.as_deref().unwrap_or("score desc, metadata_modified desc"))));
+    request.insert(
+        "sort".into(),
+        json!(search::normalize_sort(query.sort.as_deref().unwrap_or("score desc, metadata_modified desc"))),
+    );
     request.insert("rows".into(), json!(query.rows.unwrap_or(10)));
     request.insert("start".into(), json!(query.start.unwrap_or(0)));
     request.insert("facet.field".into(), json!(settings.selected_facet_field()));
@@ -248,4 +253,9 @@ async fn retrieve_filter_values(
         .map(crate::filters::items_of)
         .unwrap_or_default();
     Ok(Json(values))
+}
+
+/// `GET /health`: the service is up. It does not ask CKAN, so that a slow CKAN does not get the service restarted.
+async fn health() -> Json<Value> {
+    Json(json!({"status": "UP"}))
 }

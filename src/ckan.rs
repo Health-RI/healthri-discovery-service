@@ -74,10 +74,7 @@ impl Ckan {
     /// The help texts of the filters, keyed by filter key.
     pub async fn filter_help_texts(&self, language: Option<&str>, keys: &[String]) -> Result<Value, ApiError> {
         let keys = serde_json::to_string(keys).unwrap_or_else(|_| "[]".into());
-        let mut call = self
-            .client
-            .get(self.action("gdi_filter_help_texts_show"))
-            .query(&[("keys", keys.as_str())]);
+        let mut call = self.client.get(self.action("gdi_filter_help_texts_show")).query(&[("keys", keys.as_str())]);
         if let Some(language) = language {
             call = call.header(ACCEPT_LANGUAGE, language);
         }
@@ -86,7 +83,12 @@ impl Ckan {
     }
 
     /// A dataset in a serialization CKAN offers (`jsonld`, `rdf`, `ttl`). `None` when CKAN does not know it.
-    pub async fn export(&self, id: &str, format: &str, authorization: Option<&str>) -> Result<Option<String>, ApiError> {
+    pub async fn export(
+        &self,
+        id: &str,
+        format: &str,
+        authorization: Option<&str>,
+    ) -> Result<Option<String>, ApiError> {
         let mut call = self.client.get(format!("{}/dataset/{}.{}", self.base_url, id, format));
         if let Some(authorization) = authorization {
             call = call.header(AUTHORIZATION, authorization);

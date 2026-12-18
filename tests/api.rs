@@ -1,0 +1,674 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The API as a client sees it, against a CKAN that is a mock server: what is asked of CKAN and what is answered.
+#![recursion_limit = "256"]
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use healthri_discovery_service::app;
+use healthri_discovery_service::config::Config;
+use healthri_discovery_service::filters::DatasetSettings;
+
+const ACTION: &str = "/api/3/action/";
+
+/// Markdown with what a renderer is picky about: a hard break, a list, a table, a code fence, a link, an indented
+/// code block, HTML characters, a CRLF line and non-ASCII text.
+const MARKDOWN: &str = "# Cohort\r\n\r\nA **long-running** cohort.  \nSecond line, see [the protocol](https://example.org/p?a=1&b=2).\n\n- one\n- two\n  - nested\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sql\nselect * from t where a < 3 and b > 'é';\n```\n\n    indented code\n\n<b>raw html</b> & more — ✓ 🧬";
+
+struct Rig {
+    ckan: MockServer,
+    app: Router,
+}
+
+async fn rig() -> Rig {
+    let ckan = MockServer::start().await;
+    let config = Config {
+        ckan_url: ckan.uri(),
+        port: 0,
+        default_language: Some("en-GB".to_string()),
+        cors_origins: vec!["http://localhost:3000".to_string()],
+        ckan_timeout: std::time::Duration::from_secs(5),
+        datasets: DatasetSettings::from_env(),
+    };
+    Rig { app: app(config).expect("the app builds"), ckan }
+}
+
+fn action_result(result: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"success": true, "result": result}))
+}
+
+async fn show(ckan: &MockServer, id: &str, package: Value) {
+    Mock::given(method("GET"))
+        .and(path(format!("{ACTION}enhanced_package_show")))
+        .and(query_param("id", id))
+        .respond_with(action_result(package))
+        .mount(ckan)
+        .await;
+}
+
+async fn not_found(ckan: &MockServer, id: &str) {
+    Mock::given(method("GET"))
+        .and(path(format!("{ACTION}enhanced_package_show")))
+        .and(query_param("id", id))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"success": false, "error": {"__type": "Not Found Error"}})),
+        )
+        .mount(ckan)
+        .await;
+}
+
+struct Answer {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|e| panic!("not JSON ({e}): {}", String::from_utf8_lossy(&self.body)))
+    }
+    fn text(&self) -> String {
+        String::from_utf8(self.body.clone()).unwrap()
+    }
+}
+
+async fn send(app: &Router, request: Request<Body>) -> Answer {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    Answer { status, headers, body }
+}
+
+async fn get(app: &Router, uri: &str) -> Answer {
+    send(app, Request::get(uri).body(Body::empty()).unwrap()).await
+}
+
+async fn get_in(app: &Router, uri: &str, language: &str) -> Answer {
+    send(app, Request::get(uri).header("accept-language", language).body(Body::empty()).unwrap()).await
+}
+
+async fn search(app: &Router, body: &str) -> Answer {
+    send(
+        app,
+        Request::post("/api/v1/datasets/search")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+/// A dataset as CKAN serves it with the Health-RI v2.1 profile.
+fn package() -> Value {
+    json!({
+        "id": "d1",
+        "identifier": "https://example.org/d1",
+        "title": "Cohort one",
+        "notes": MARKDOWN,
+        "type": "dataset",
+        "owner_org": "org-1",
+        "issued": "2024-05-01T10:00:00+00:00",
+        "modified": "2025-01-02",
+        "publisher": [{"name": "Publisher", "uri": "https://example.org/pub", "email": "p@example.org", "url": ["https://example.org"]}],
+        "contact": [{"name": "Contact", "email": "c@example.org", "uri": "https://example.org/contact", "url": ["https://example.org/c"]}],
+        "theme": [{"name": "http://publications.europa.eu/resource/authority/data-theme/HEAL", "display_name": "Health", "count": null}],
+        "access_rights": {"name": "http://publications.europa.eu/resource/authority/access-right/RESTRICTED", "display_name": "Restricted", "count": null},
+        "has_topic": [{"name": "http://edamontology.org/topic_0622", "display_name": "Genomics", "count": null}],
+        "measurement_technique": [{"name": "http://edamontology.org/topic_3673", "display_name": "Whole genome sequencing", "count": null}],
+        "anatomical_location_covered": [{"name": "http://snomed.info/id/39607008", "display_name": "Lung", "count": null}],
+        "health_condition_of_interest": [{"name": "http://snomed.info/id/22298006", "display_name": "Infarction", "count": null}],
+        "alternate_identifier": [{"notation": "id-1", "schema_agency": "Agency"}],
+        "provenance": [{"label_translated": {"nl": "Handmatig", "en": "By hand"}}],
+        "version_notes": MARKDOWN,
+        "population_coverage": MARKDOWN,
+        "was_generated_by": [{"uri": "https://example.org/activity", "dct_type": [{"name": "http://x/type", "display_name": "Type", "count": null}]}],
+        "qualified_relation": [{"uri": "https://example.org/rel", "relation": ["https://example.org/other"], "role": [{"name": "http://iana/role", "display_name": "Role", "count": null}]}],
+        "temporal_coverage": [{"start": "2000-01-01", "end": "2010-12-31"}],
+        "tags": [{"name": "epidemiology"}, {"name": "cohort"}],
+        "variables": [{"title": "Variables", "tables": [{"title": "Table", "columns": [{"name": "age", "title": "Age", "description": MARKDOWN, "datatype": "integer"}]}]}],
+        "resources": [{
+            "id": "r1",
+            "name": "Data file",
+            "description": MARKDOWN,
+            "access_url": "https://example.org/data",
+            "access_services": [{"title": "Service", "description": MARKDOWN, "endpoint_description": MARKDOWN, "uri": "https://example.org/svc",
+                                  "alternate_identifier": [{"notation": "svc-1", "schema_agency": "Agency"}], "endpoint_url": ["https://example.org/endpoint"]}]
+        }]
+    })
+}
+
+// ---- retrieving a dataset ----
+
+#[tokio::test]
+async fn a_dataset_is_mapped_with_the_health_ri_properties() {
+    let rig = rig().await;
+    show(&rig.ckan, "d1", package()).await;
+
+    let answer = get(&rig.app, "/api/v1/datasets/d1").await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    let body = answer.json();
+    assert_eq!(body["id"], "d1");
+    assert_eq!(body["title"], "Cohort one");
+    assert_eq!(body["ownerOrg"], "org-1");
+    assert_eq!(body["themes"][0]["label"], "Health");
+    assert_eq!(body["accessRights"]["label"], "Restricted");
+    assert_eq!(body["publishers"][0]["name"], "Publisher");
+    assert_eq!(body["contacts"][0]["uri"], "https://example.org/contact");
+    assert_eq!(body["hasTopic"][0]["label"], "Genomics");
+    assert_eq!(body["measurementTechnique"][0]["value"], "http://edamontology.org/topic_3673");
+    assert_eq!(body["anatomicalLocationCovered"][0]["label"], "Lung");
+    assert_eq!(body["healthConditionOfInterest"][0]["label"], "Infarction");
+    assert_eq!(body["alternateIdentifier"], json!([{"notation": "id-1", "schemaAgency": "Agency"}]));
+    assert_eq!(body["provenance"], json!([{"label": "By hand"}]));
+    assert_eq!(body["provenanceActivity"][0]["dctType"][0]["label"], "Type");
+    assert_eq!(body["qualifiedRelation"][0]["uri"], "https://example.org/rel");
+    assert_eq!(body["keywords"], json!(["epidemiology", "cohort"]));
+    assert_eq!(body["distributions"][0]["accessService"][0]["uri"], "https://example.org/svc");
+    assert_eq!(body["distributions"][0]["accessService"][0]["alternateIdentifier"][0]["notation"], "svc-1");
+}
+
+#[tokio::test]
+async fn properties_outside_the_v2_1_model_are_not_in_the_answer() {
+    let rig = rig().await;
+    show(&rig.ckan, "d1", package()).await;
+
+    let body = get(&rig.app, "/api/v1/datasets/d1").await.json();
+
+    for gone in [
+        "hdab",
+        "hdabCoordinator",
+        "custodian",
+        "trustedDataHolder",
+        "healthCategory",
+        "publisherCoverage",
+        "hasStructuredData",
+        "relatedResource",
+        "spatialResolutionInMeters",
+        "spatial",
+        "homepage",
+        "datasetRelationships",
+        "dataDictionary",
+        "catalogue",
+    ] {
+        assert!(body.get(gone).is_none(), "{gone} is still in the answer");
+    }
+    assert!(body["publishers"][0].get("telephone").is_none());
+    assert!(body["publishers"][0].get("openingHours").is_none());
+    assert!(body["distributions"][0].get("hasPolicy").is_none());
+}
+
+#[tokio::test]
+async fn markdown_in_every_description_is_handed_on_as_written() {
+    let rig = rig().await;
+    show(&rig.ckan, "d1", package()).await;
+
+    let body = get(&rig.app, "/api/v1/datasets/d1").await.json();
+
+    assert_eq!(body["description"], MARKDOWN, "dataset description");
+    assert_eq!(body["versionNotes"], MARKDOWN, "version notes");
+    assert_eq!(body["populationCoverage"], MARKDOWN, "population coverage");
+    assert_eq!(body["distributions"][0]["description"], MARKDOWN, "distribution description");
+    let service = &body["distributions"][0]["accessService"][0];
+    assert_eq!(service["description"], MARKDOWN, "access service description");
+    assert_eq!(service["endpointDescription"], MARKDOWN, "endpoint description");
+    assert_eq!(body["variables"][0]["tables"][0]["columns"][0]["description"], MARKDOWN, "column description");
+}
+
+#[tokio::test]
+async fn a_description_keeps_its_leading_white_space() {
+    let rig = rig().await;
+    let indented = "    code first\n\ntext after\n\n";
+    let mut dataset = package();
+    dataset["notes"] = json!(indented);
+    dataset["variables"][0]["tables"][0]["columns"][0]["description"] = json!(indented);
+    show(&rig.ckan, "d1", dataset).await;
+
+    let body = get(&rig.app, "/api/v1/datasets/d1").await.json();
+
+    assert_eq!(body["description"], indented);
+    assert_eq!(body["variables"][0]["tables"][0]["columns"][0]["description"], indented);
+}
+
+#[tokio::test]
+async fn the_description_is_json_encoded_as_utf8() {
+    let rig = rig().await;
+    show(&rig.ckan, "d1", package()).await;
+
+    let answer = get(&rig.app, "/api/v1/datasets/d1").await;
+
+    assert!(answer.headers["content-type"].to_str().unwrap().starts_with("application/json"));
+    assert!(answer.text().contains("🧬"), "non-ASCII text must not be lost or escaped to something else");
+}
+
+#[tokio::test]
+async fn the_language_of_the_request_goes_to_ckan() {
+    let rig = rig().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{ACTION}enhanced_package_show")))
+        .and(header("accept-language", "nl-nl"))
+        .respond_with(action_result(json!({"id": "d1", "title": "Titel"})))
+        .expect(1)
+        .mount(&rig.ckan)
+        .await;
+
+    let answer = get_in(&rig.app, "/api/v1/datasets/d1", "en;q=0.5, nl-NL;q=0.9").await;
+
+    assert_eq!(answer.json()["title"], "Titel");
+}
+
+#[tokio::test]
+async fn without_a_language_the_default_one_is_asked() {
+    let rig = rig().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{ACTION}enhanced_package_show")))
+        .and(header("accept-language", "en-GB"))
+        .respond_with(action_result(json!({"id": "d1", "title": "Title"})))
+        .expect(1)
+        .mount(&rig.ckan)
+        .await;
+
+    assert_eq!(get(&rig.app, "/api/v1/datasets/d1").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn help_texts_come_from_ckan_with_their_white_space_normalised() {
+    let rig = rig().await;
+    show(&rig.ckan, "d1", package()).await;
+    Mock::given(method("GET"))
+        .and(path(format!("{ACTION}gdi_dataset_help_texts_show")))
+        .respond_with(action_result(json!({"notes_translated": "A free\n  text.", "has_topic": "The topic."})))
+        .mount(&rig.ckan)
+        .await;
+
+    let body = get(&rig.app, "/api/v1/datasets/d1").await.json();
+
+    assert_eq!(body["helpText"]["description"]["text"], "A free text.");
+    assert_eq!(body["helpText"]["description"]["link"], json!({"label": [], "value": []}));
+    assert_eq!(body["helpText"]["hasTopic"]["text"], "The topic.");
+}
+
+#[tokio::test]
+async fn a_dataset_still_comes_when_the_help_texts_fail() {
+    let rig = rig().await;
+    show(&rig.ckan, "d1", package()).await;
+    Mock::given(method("GET"))
+        .and(path(format!("{ACTION}gdi_dataset_help_texts_show")))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&rig.ckan)
+        .await;
+
+    let answer = get(&rig.app, "/api/v1/datasets/d1").await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(answer.json().get("helpText").is_none());
+}
+
+#[tokio::test]
+async fn series_of_a_dataset_are_resolved_and_a_missing_one_stands_for_itself() {
+    let rig = rig().await;
+    let mut dataset = package();
+    dataset["in_series"] = json!(["s1", "s2"]);
+    show(&rig.ckan, "d1", dataset).await;
+    show(
+        &rig.ckan,
+        "s1",
+        json!({"id": "s1", "identifier": "series-1", "title": "Series", "notes": MARKDOWN, "type": "dataset_series",
+               "frequency": {"name": "http://f/ANNUAL", "display_name": "Annual", "count": null}}),
+    )
+    .await;
+    not_found(&rig.ckan, "s2").await;
+
+    let body = get(&rig.app, "/api/v1/datasets/d1").await.json();
+
+    assert_eq!(body["inSeries"][0]["title"], "Series");
+    assert_eq!(body["inSeries"][0]["description"], MARKDOWN, "series description");
+    assert_eq!(body["inSeries"][0]["frequency"]["label"], "Annual");
+    assert_eq!(
+        body["inSeries"][1],
+        json!({"id": "s2", "identifier": "s2", "title": "s2", "applicableLegislation": [], "contacts": [], "spatial": [], "publishers": [], "temporalCoverage": []})
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_dataset_is_a_404_with_the_error_body_of_the_api() {
+    let rig = rig().await;
+    not_found(&rig.ckan, "zzz").await;
+
+    let answer = get(&rig.app, "/api/v1/datasets/zzz").await;
+
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    assert_eq!(answer.json(), json!({"title": "Dataset Not Found", "status": 404, "detail": "Dataset zzz not found"}));
+}
+
+#[tokio::test]
+async fn a_failing_ckan_is_a_500_with_the_error_body_of_the_api() {
+    let rig = rig().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{ACTION}enhanced_package_show")))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({"success": false, "error": {"message": "boom"}})))
+        .mount(&rig.ckan)
+        .await;
+
+    let answer = get(&rig.app, "/api/v1/datasets/d1").await;
+
+    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let body = answer.json();
+    assert_eq!(body["title"], "Not expected exception");
+    assert_eq!(body["status"], 500);
+    assert_eq!(body["detail"], "boom");
+}
+
+// ---- exports ----
+
+#[tokio::test]
+async fn a_dataset_is_exported_as_ckan_serializes_it_with_the_token_of_the_caller() {
+    let rig = rig().await;
+    Mock::given(method("GET"))
+        .and(path("/dataset/d1.ttl"))
+        .and(header("authorization", "Bearer secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("@prefix dcat: <http://www.w3.org/ns/dcat#> ."))
+        .expect(1)
+        .mount(&rig.ckan)
+        .await;
+
+    let answer = send(
+        &rig.app,
+        Request::get("/api/v1/datasets/d1.ttl").header("authorization", "Bearer secret").body(Body::empty()).unwrap(),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.headers["content-type"], "text/turtle");
+    assert_eq!(answer.headers["content-disposition"], "attachment; filename=\"d1.ttl\"");
+    assert_eq!(answer.text(), "@prefix dcat: <http://www.w3.org/ns/dcat#> .");
+}
+
+#[tokio::test]
+async fn the_export_formats_have_their_media_types() {
+    let rig = rig().await;
+    for (format, media_type) in
+        [("jsonld", "application/ld+json"), ("rdf", "application/rdf+xml"), ("ttl", "text/turtle")]
+    {
+        Mock::given(method("GET"))
+            .and(path(format!("/dataset/d1.{format}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("x"))
+            .mount(&rig.ckan)
+            .await;
+        let answer = get(&rig.app, &format!("/api/v1/datasets/d1.{format}")).await;
+        assert_eq!(answer.headers["content-type"], media_type, "{format}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_export_format_is_a_400_and_an_unknown_dataset_a_404() {
+    let rig = rig().await;
+    Mock::given(method("GET"))
+        .and(path("/dataset/zzz.ttl"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&rig.ckan)
+        .await;
+
+    let format = get(&rig.app, "/api/v1/datasets/d1.xyz").await;
+    assert_eq!(format.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        format.json(),
+        json!({"title": "Not expected argument", "status": 400, "detail": "Unsupported format: xyz"})
+    );
+
+    let unknown = get(&rig.app, "/api/v1/datasets/zzz.ttl").await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+}
+
+// ---- searching ----
+
+fn search_result() -> Value {
+    json!({
+        "count": 42,
+        "results": [package()],
+        "search_facets": {
+            "theme": {"title": "Theme", "items": [{"name": "HEAL", "display_name": "Health", "count": 40}]},
+            "modified": {"title": "Modified", "items": [{"name": "2024-05-01T10:00:00+00:00", "display_name": "x", "count": 1}, {"name": "2025-01-02T00:00:00+00:00", "display_name": "y", "count": 2}]}
+        }
+    })
+}
+
+async fn search_mock(ckan: &MockServer, request: Value) {
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .and(body_partial_json(request))
+        .respond_with(action_result(search_result()))
+        .expect(1)
+        .mount(ckan)
+        .await;
+}
+
+#[tokio::test]
+async fn a_search_asks_ckan_for_the_text_the_facets_the_sort_and_the_page() {
+    let rig = rig().await;
+    search_mock(
+        &rig.ckan,
+        json!({
+            "q": "cancer~1 a\\:b",
+            "fq": "theme:(\"HEAL\" OR \"EDUC\") AND number_of_records:[5 TO *]",
+            "sort": "title_string asc, score desc",
+            "rows": 5,
+            "start": 10,
+            "facet.limit": -1,
+        }),
+    )
+    .await;
+
+    let answer = search(
+        &rig.app,
+        r#"{"query": "cancer a:b", "rows": 5, "start": 10, "sort": "title_string asc", "facets": [
+            {"source": "ckan", "type": "DROPDOWN", "key": "theme", "value": "HEAL", "operator": "="},
+            {"source": "ckan", "type": "DROPDOWN", "key": "theme", "value": "EDUC", "operator": "="},
+            {"source": "ckan", "type": "NUMBER", "key": "number_of_records", "value": "5", "operator": ">="},
+            {"source": "beacon", "type": "DROPDOWN", "key": "ignored", "value": "x", "operator": "="}]}"#,
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_search_without_a_body_uses_the_defaults() {
+    let rig = rig().await;
+    search_mock(
+        &rig.ckan,
+        json!({"fq": "", "sort": "score desc, metadata_modified desc", "rows": 10, "start": 0, "facet.limit": -1}),
+    )
+    .await;
+
+    let answer = send(&rig.app, Request::post("/api/v1/datasets/search").body(Body::empty()).unwrap()).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn nulls_in_a_search_are_as_good_as_absent_members() {
+    let rig = rig().await;
+    search_mock(&rig.ckan, json!({"rows": 10})).await;
+
+    let answer =
+        search(&rig.app, r#"{"query": null, "facets": null, "rows": null, "sort": null, "operator": null}"#).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_search_answer_has_the_count_the_datasets_and_the_filters() {
+    let rig = rig().await;
+    search_mock(&rig.ckan, json!({"rows": 10})).await;
+    Mock::given(method("GET"))
+        .and(path(format!("{ACTION}gdi_filter_help_texts_show")))
+        .respond_with(action_result(json!({"theme": "The   theme\nof it."})))
+        .mount(&rig.ckan)
+        .await;
+
+    let body = search(&rig.app, "{}").await.json();
+
+    assert_eq!(body["count"], 42);
+    assert_eq!(body["results"][0]["id"], "d1");
+    assert_eq!(body["results"][0]["description"], MARKDOWN, "description in a search result");
+    assert!(body.get("beaconError").is_none());
+    let theme = body["facets"].as_array().unwrap().iter().find(|f| f["key"] == "theme").unwrap();
+    assert_eq!(theme["source"], "ckan");
+    assert_eq!(theme["type"], "DROPDOWN");
+    assert_eq!(theme["label"], "Theme");
+    assert_eq!(theme["values"], json!([{"value": "HEAL", "label": "Health", "count": 40}]));
+    assert_eq!(theme["helpText"]["text"], "The theme of it.");
+    let modified = body["facets"].as_array().unwrap().iter().find(|f| f["key"] == "modified").unwrap();
+    assert_eq!(modified["type"], "DATETIME");
+    assert_eq!(modified["range"], json!({"min": "2024-05-01T10:00Z", "max": "2025-01-02T00:00Z"}));
+    assert_eq!(modified["operators"], json!(["=", ">", "<", ">=", "<="]));
+}
+
+#[tokio::test]
+async fn the_temporal_coverage_goes_to_ckan_as_its_two_bounds() {
+    let rig = rig().await;
+    search_mock(
+        &rig.ckan,
+        json!({"ext_temporal_min": "2020-01-01T00:00:00Z", "ext_temporal_max": "2021-01-01T00:00:00Z", "fq": ""}),
+    )
+    .await;
+
+    let answer = search(
+        &rig.app,
+        r#"{"facets": [
+            {"source": "ckan", "type": "DATETIME", "key": "temporal_coverage", "value": "2020-01-01", "operator": ">="},
+            {"source": "ckan", "type": "DATETIME", "key": "temporal_coverage", "value": "2020-12-31", "operator": "<="}]}"#,
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_temporal_coverage_that_ends_before_it_starts_is_refused_before_ckan_is_asked() {
+    let rig = rig().await;
+
+    let answer = search(
+        &rig.app,
+        r#"{"facets": [
+            {"source": "ckan", "type": "DATETIME", "key": "temporal_coverage", "value": "2022-01-01", "operator": ">="},
+            {"source": "ckan", "type": "DATETIME", "key": "temporal_coverage", "value": "2020-01-01", "operator": "<="}]}"#,
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.json()["title"], "Invalid Facet");
+    assert_eq!(answer.json()["detail"], "temporal_coverage: min date must be equal to or smaller than max date");
+    assert!(rig.ckan.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_search_that_is_not_json_is_a_400() {
+    let rig = rig().await;
+
+    let answer = search(&rig.app, "{not json").await;
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.json()["status"], 400);
+}
+
+// ---- filters ----
+
+#[tokio::test]
+async fn the_filters_are_the_facets_of_ckan_in_their_groups() {
+    let rig = rig().await;
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .and(body_partial_json(json!({"rows": 0, "start": 0, "facet.limit": -1})))
+        .respond_with(action_result(json!({
+            "count": 3,
+            "results": [],
+            "search_facets": {
+                "theme": {"title": "Theme", "items": [{"name": "HEAL", "display_name": "Health", "count": 3}]},
+                "unlisted": {"title": "Unlisted", "items": []}
+            }
+        })))
+        .expect(1)
+        .mount(&rig.ckan)
+        .await;
+
+    let body = get(&rig.app, "/api/v1/filters").await.json();
+
+    let filters = body.as_array().unwrap();
+    let find = |key: &str| filters.iter().find(|f| f["key"] == key).unwrap_or_else(|| panic!("no filter {key}"));
+    assert_eq!(find("theme")["group"], "DEFAULT");
+    assert_eq!(find("unlisted")["group"], "NO_GROUP");
+    assert_eq!(find("modified")["type"], "DATETIME", "a configured range filter is there without a facet");
+    assert_eq!(find("number_of_records")["type"], "NUMBER");
+}
+
+#[tokio::test]
+async fn the_values_of_a_filter_are_the_items_of_its_facet() {
+    let rig = rig().await;
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .and(body_partial_json(json!({"facet.field": "[\"theme\"]", "rows": 0, "facet.limit": -1})))
+        .respond_with(action_result(json!({"count": 3, "results": [], "search_facets": {"theme": {"items": [
+            {"name": "HEAL", "display_name": "Health", "count": 3}, {"name": "EDUC", "display_name": "Education", "count": 1}]}}})))
+        .mount(&rig.ckan)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .and(body_partial_json(json!({"facet.field": "[\"other\"]"})))
+        .respond_with(action_result(json!({"count": 3, "results": [], "search_facets": {}})))
+        .mount(&rig.ckan)
+        .await;
+
+    let values = get(&rig.app, "/api/v1/filters/theme/values").await.json();
+    assert_eq!(
+        values,
+        json!([{"value": "HEAL", "label": "Health", "count": 3}, {"value": "EDUC", "label": "Education", "count": 1}])
+    );
+
+    let none = get(&rig.app, "/api/v1/filters/other/values").await.json();
+    assert_eq!(none, json!([]));
+}
+
+// ---- around the API ----
+
+#[tokio::test]
+async fn health_does_not_need_ckan() {
+    let rig = rig().await;
+
+    let answer = get(&rig.app, "/health").await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.json(), json!({"status": "UP"}));
+    assert!(rig.ckan.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cors_allows_the_configured_origin_only() {
+    let rig = rig().await;
+    let preflight = |origin: &str| {
+        Request::builder()
+            .method("OPTIONS")
+            .uri("/api/v1/datasets/search")
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "content-type,authorization")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let allowed = send(&rig.app, preflight("http://localhost:3000")).await;
+    assert_eq!(allowed.headers["access-control-allow-origin"], "http://localhost:3000");
+
+    let other = send(&rig.app, preflight("http://evil.example")).await;
+    assert!(other.headers.get("access-control-allow-origin").is_none());
+}

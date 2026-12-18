@@ -6,7 +6,7 @@
 //! discovery service has always accepted, and read anything else as absent: one odd value must not make a whole
 //! dataset unreadable.
 
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, Timelike, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc};
 use serde_json::Value;
 
 use crate::model::{Agent, ContactPoint, SpatialCoverage, TimeWindow, ValueLabel};
@@ -102,11 +102,7 @@ pub fn to_value_label(ckan: &CkanValueLabel) -> Option<ValueLabel> {
     if value.is_none() && label.is_none() {
         return None;
     }
-    Some(ValueLabel {
-        value: value.clone().or_else(|| label.clone()),
-        label: label.or(value),
-        count: ckan.count,
-    })
+    Some(ValueLabel { value: value.clone().or_else(|| label.clone()), label: label.or(value), count: ckan.count })
 }
 
 pub fn value_label(value: V) -> Option<ValueLabel> {
@@ -318,7 +314,10 @@ mod tests {
         let from_text = value_label(Some(&json!("http://x/y"))).unwrap();
         assert_eq!((from_text.value.as_deref(), from_text.label.as_deref()), (Some("http://x/y"), Some("http://x/y")));
         let from_object = value_label(Some(&json!({"name": "n", "display_name": "N", "count": 3}))).unwrap();
-        assert_eq!((from_object.value.as_deref(), from_object.label.as_deref(), from_object.count), (Some("n"), Some("N"), Some(3)));
+        assert_eq!(
+            (from_object.value.as_deref(), from_object.label.as_deref(), from_object.count),
+            (Some("n"), Some("N"), Some(3))
+        );
         let only_name = value_label(Some(&json!({"name": "n"}))).unwrap();
         assert_eq!(only_name.label.as_deref(), Some("n"));
         assert!(value_label(Some(&json!({}))).is_none());
@@ -346,7 +345,10 @@ mod tests {
 
     #[test]
     fn a_period_needs_a_start_or_an_end() {
-        let windows = time_windows(Some(&json!([{"start": "2020-01-01"}, {"start": "", "end": ""}, {"end": "2021-01-01T00:00:00+00:00"}]))).unwrap();
+        let windows = time_windows(Some(
+            &json!([{"start": "2020-01-01"}, {"start": "", "end": ""}, {"end": "2021-01-01T00:00:00+00:00"}]),
+        ))
+        .unwrap();
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[0].start.as_deref(), Some("2020-01-01T00:00:00Z"));
         assert_eq!(windows[1].end.as_deref(), Some("2021-01-01T00:00:00Z"));

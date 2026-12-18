@@ -74,7 +74,8 @@ struct Metadata {
     stats_field: Option<String>,
 }
 
-const DEFAULT_FACETS: &str = "access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title";
+const DEFAULT_FACETS: &str =
+    "access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title";
 
 impl DatasetSettings {
     pub fn from_env() -> Self {
@@ -162,7 +163,10 @@ impl DatasetSettings {
     pub fn map(&self, result: &Value) -> Vec<Filter> {
         let empty = Map::new();
         let facets = get(result, "search_facets").and_then(Value::as_object).unwrap_or(&empty);
-        let stats = get(result, "stats").and_then(|stats| get(stats, "stats_fields")).and_then(Value::as_object).unwrap_or(&empty);
+        let stats = get(result, "stats")
+            .and_then(|stats| get(stats, "stats_fields"))
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
 
         let mut filters: Vec<Filter> = Vec::new();
         let mut processed: Vec<String> = Vec::new();
@@ -175,10 +179,10 @@ impl DatasetSettings {
             }
         }
         for (key, metadata) in &self.metadata {
-            if metadata.kind == DATETIME || metadata.kind == NUMBER {
-                if filters.iter().all(|filter| filter.key.as_deref() != Some(key)) {
-                    filters.push(self.range_filter(key, None, metadata, stats));
-                }
+            if (metadata.kind == DATETIME || metadata.kind == NUMBER)
+                && filters.iter().all(|filter| filter.key.as_deref() != Some(key))
+            {
+                filters.push(self.range_filter(key, None, metadata, stats));
             }
         }
         filters
@@ -234,7 +238,13 @@ impl DatasetSettings {
         })
     }
 
-    fn range_filter(&self, key: &str, facet: Option<&Value>, metadata: &Metadata, stats: &Map<String, Value>) -> Filter {
+    fn range_filter(
+        &self,
+        key: &str,
+        facet: Option<&Value>,
+        metadata: &Metadata,
+        stats: &Map<String, Value>,
+    ) -> Filter {
         let items = facet.map(items_of).unwrap_or_default();
         self.range_filter_with(key, facet, &items, metadata, stats)
     }
@@ -304,7 +314,11 @@ impl DatasetSettings {
 }
 
 fn default_groups() -> Vec<FilterGroup> {
-    let filter = |key: &str, kind: Option<&str>| FilterSpec { key: key.into(), kind: kind.map(String::from), ..Default::default() };
+    let filter = |key: &str, kind: Option<&str>| FilterSpec {
+        key: key.into(),
+        kind: kind.map(String::from),
+        ..Default::default()
+    };
     vec![FilterGroup {
         key: "DEFAULT".into(),
         filters: vec![
@@ -427,10 +441,10 @@ fn number_range(items: &[ValueLabel]) -> Option<FilterRange> {
             continue;
         }
         let Ok(number) = raw.parse::<f64>() else { continue };
-        if min.as_ref().map_or(true, |(m, _)| number < *m) {
+        if min.as_ref().is_none_or(|(m, _)| number < *m) {
             min = Some((number, raw.to_string()));
         }
-        if max.as_ref().map_or(true, |(m, _)| number > *m) {
+        if max.as_ref().is_none_or(|(m, _)| number > *m) {
             max = Some((number, raw.to_string()));
         }
     }

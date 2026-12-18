@@ -67,7 +67,10 @@ const DATASET_FIELDS: &[(&str, &[&str])] = &[
     ("uri", &["uri"]),
     ("in_series", &["inSeries"]),
     ("resource_fields.name_translated", &["distributions.title", "samples.title", "analytics.title"]),
-    ("resource_fields.description_translated", &["distributions.description", "samples.description", "analytics.description"]),
+    (
+        "resource_fields.description_translated",
+        &["distributions.description", "samples.description", "analytics.description"],
+    ),
     ("resource_fields.format", &["distributions.format", "samples.format", "analytics.format"]),
     ("resource_fields.download_url", &["distributions.downloadUrl", "samples.downloadUrl", "analytics.downloadUrl"]),
     // Access services are only exposed for distributions in the Discovery API.

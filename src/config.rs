@@ -46,7 +46,9 @@ impl Config {
                 .map(|origin| origin.trim().to_string())
                 .filter(|origin| !origin.is_empty())
                 .collect(),
-            ckan_timeout: Duration::from_secs(variable("CKAN_TIMEOUT_SECONDS").and_then(|s| s.parse().ok()).unwrap_or(30)),
+            ckan_timeout: Duration::from_secs(
+                variable("CKAN_TIMEOUT_SECONDS").and_then(|s| s.parse().ok()).unwrap_or(30),
+            ),
             datasets: DatasetSettings::from_env(),
         }
     }
