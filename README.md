@@ -1,0 +1,157 @@
+# healthri-discovery-service
+
+The dataset discovery service of the Health-RI catalogue. It sits between the user portal and
+[CKAN](https://ckan.org): the portal searches and shows datasets through this API, and the service asks CKAN's action
+API for them. It reads only; it has no database of its own.
+
+It is a Rust implementation of the API of the
+[GDI User Portal dataset discovery service](https://github.com/GenomicDataInfrastructure/gdi-userportal-dataset-discovery-service),
+with the same JSON for a dataset, a search and the filters, for a catalogue on the **Health-RI metadata model v2.1**
+(CKAN profile `health_ri_v2_1`). It differs in three ways:
+
+- **CKAN only.** No Beacon, no genomic variant search, no LS-AAI visas.
+- **Properties outside the v2.1 model are gone** (`hdab`, `custodian`, `healthCategory`, an agent's `telephone`, …) and
+  the v2.1 properties are there (`hasTopic`, `measurementTechnique`, `anatomicalLocationCovered`,
+  `healthConditionOfInterest`, the `uri` of contacts and distributions, …). The Java service answers HTTP 500 on a v2.1
+  dataset. The full list is in [docs/properties-not-in-the-v2-1-model.md](docs/properties-not-in-the-v2-1-model.md).
+- **Malformed search JSON is a 400**, not a 500.
+
+The contract is [openapi/discovery.yaml](openapi/discovery.yaml).
+
+## API
+
+| | |
+|---|---|
+| `POST /api/v1/datasets/search` | Search: free text (fuzzy), facets, sort, paging. Answers the count, the datasets and the filters of the result. |
+| `GET /api/v1/datasets/{id}` | One dataset, with its help texts and the series it is in. |
+| `GET /api/v1/datasets/{id}.{jsonld,rdf,ttl}` | The dataset as CKAN serializes it, as an attachment. The `Authorization` header of the caller is passed on to CKAN. |
+| `GET /api/v1/filters` | The filters on offer, in groups, with ranges and help texts. |
+| `GET /api/v1/filters/{key}/values` | Every value of one filter, with its count. |
+| `GET /health` | `{"status":"UP"}`. Does not ask CKAN. |
+
+`Accept-Language` picks the language of the translatable values (title, description, labels, help texts). Without it
+`DEFAULT_ACCEPT_LANGUAGE` is used.
+
+The service does not validate tokens. Only the export passes `Authorization` on, so that CKAN decides what the caller
+may see.
+
+Errors have one shape, `{"title": …, "status": …, "detail": …}`:
+
+| status | title | when |
+|---|---|---|
+| 400 | `Invalid Facet` | a facet that cannot be searched on, such as a temporal coverage that ends before it starts |
+| 400 | `Not expected argument` | an unknown export format, a body that is not JSON |
+| 404 | `Dataset Not Found` | CKAN does not know the dataset |
+| 500 | `Not expected exception` | CKAN did not answer, or answered with an error |
+
+### Markdown
+
+Descriptions are Markdown and are handed on exactly as CKAN holds them: `description` of a dataset, a series, a
+distribution, an access service and a variable column, `endpointDescription`, `versionNotes`, `populationCoverage`
+and the `label` of a `provenance` statement. Line breaks, lists, tables, code (also indented) and links are kept, and
+nothing is stripped, escaped or sanitised; **the client renders the Markdown and must sanitise the HTML it produces.**
+Titles, labels and help texts are plain text. Help texts have their white space collapsed.
+
+## Configuration
+
+Environment variables.
+
+| variable | default | meaning |
+|---|---|---|
+| `CKAN_URL` | `http://localhost:5000` | base URL of CKAN |
+| `PORT` | `8080` | port to listen on |
+| `DEFAULT_ACCEPT_LANGUAGE` | `en-GB` | language when a request names none |
+| `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated |
+| `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
+| `DATASETS_FILTERS` | `access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title` | the facets asked of CKAN |
+| `DATASETS_FILTER_GROUPS` | one group `DEFAULT` with those filters | JSON, see below |
+| `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
+| `DATASETS_STATS_ENABLED` | `true` | ask CKAN for the min and max of the `statsField`s of the filters |
+| `RUST_LOG` | `info` | log level |
+
+`DATASETS_FILTER_GROUPS` sets which filters there are, their type and their group:
+
+```json
+[{"key": "DEFAULT", "filters": [
+  {"key": "theme"},
+  {"key": "modified", "type": "DATETIME"},
+  {"key": "number_of_records", "type": "NUMBER"},
+  {"key": "temporal_coverage", "type": "DATETIME", "label": "Temporal coverage", "statsField": "temporal_coverage_range"},
+  {"key": "typical_age", "type": "NUMBER", "label": "Age", "rangeComposite": ["min_typical_age", "max_typical_age"]}
+]}]
+```
+
+`type` is `DROPDOWN` (default), `DATETIME` or `NUMBER`. `label` is for a filter that has no facet of its own to take a
+title from. `statsField` is the Solr field to take the min and max of the range from. `rangeComposite` merges the
+facets that make up one range. A facet has to be in `DATASETS_FILTERS` to be asked of CKAN.
+
+CKAN must offer `enhanced_package_show`, `enhanced_package_search`, `gdi_dataset_help_texts_show` and
+`gdi_filter_help_texts_show` (ckanext-gdi-userportal). Without the help-text actions the service still works; it logs
+a warning and leaves the help texts out.
+
+## Run
+
+```sh
+CKAN_URL=http://localhost:5500 cargo run --release
+curl localhost:8080/health
+```
+
+With Docker (the image is small, runs as a non-root user and has a health check):
+
+```sh
+docker build -t healthri-discovery-service .
+docker run --rm -p 8080:8080 -e CKAN_URL=http://host.docker.internal:5500 healthri-discovery-service
+```
+
+The image is built from a pinned Rust toolchain. TLS to CKAN uses the bundled Mozilla root certificates, so a CKAN
+behind a private CA needs the root added to the build.
+
+## Develop
+
+```sh
+cargo test                                     # unit tests and the API tests against a mock CKAN (tests/api.rs)
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+```
+
+Built and tested with Rust 1.90 (the image) and 1.99.
+
+| | |
+|---|---|
+| `src/api.rs` | the routes |
+| `src/ckan.rs` | the calls to CKAN |
+| `src/search.rs` | the Solr query: escaping, fuzzy terms, sort, facet query, temporal coverage |
+| `src/filters.rs` | the filter settings and the mapping of CKAN facets to filters |
+| `src/dataset.rs`, `src/lenient.rs` | CKAN dataset to API dataset; tolerant readers for the shapes CKAN sends |
+| `src/help.rs` | help texts per property |
+| `src/model.rs` | **generated** from `openapi/discovery.yaml` |
+
+The model is generated, not edited. After a change of the contract:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install pyyaml
+.venv/bin/python tools/gen_model.py > src/model.rs
+```
+
+Every CKAN field is read tolerantly: one value or a list, a text or an object, `{}` or `""` for nothing. A value in a
+shape that is not known reads as absent, so that one odd value does not make a whole dataset unreadable.
+
+### Comparing with the Java service
+
+`tools/parity.py` sends the same requests to this service and to a running Java discovery service and reports every
+JSON path that differs, with examples. It is how the port was verified, and what to run after a change of the mapping:
+
+```sh
+python3 tools/parity.py --java http://localhost:8090 --rust http://localhost:8080 --ckan http://localhost:5000 retrieve
+python3 tools/parity.py ... search      # the requests of tools/search_cases.py
+python3 tools/parity.py ... filters
+```
+
+Expect differences exactly for the removed and added properties, and for what the Java service cannot read (it crashes
+on the v2.1 fields `alternate_identifier`, `provenance` and `was_generated_by[].dct_type`, so put a proxy between it
+and CKAN that drops them).
+
+## Licence
+
+[Apache License 2.0](LICENSE). Parts are ported from the GDI User Portal dataset discovery service
+(Copyright PNED G.I.E., Apache 2.0); see [NOTICE](NOTICE).

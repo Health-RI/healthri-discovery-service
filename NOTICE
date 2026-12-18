@@ -1,0 +1,9 @@
+healthri-discovery-service
+Copyright Health-RI
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It is a Rust implementation of the REST API of the GDI User Portal dataset discovery service
+(https://github.com/GenomicDataInfrastructure/gdi-userportal-dataset-discovery-service,
+Copyright PNED G.I.E., Apache License 2.0). The discovery API contract (openapi/discovery.yaml) and the rules
+for building Solr queries, mapping CKAN datasets and facets, and the help texts are ported from that project.
