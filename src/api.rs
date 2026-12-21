@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -20,6 +20,10 @@ use crate::lenient::{get as member, text};
 use crate::model::{DatasetSearchQuery, DatasetsSearchResponse, Filter, RetrievedDataset, ValueLabel};
 use crate::search;
 
+/// The most a search request may weigh. A search is a text, some filters and a page; 1 MiB is far more than
+/// any of those needs and bounds what is parsed.
+pub const MAX_SEARCH_BYTES: usize = 1024 * 1024;
+
 #[derive(Clone)]
 pub struct AppState {
     pub ckan: Ckan,
@@ -30,7 +34,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         // `{id}.{format}` and `{id}` share a route: a dot in the segment names a serialization
         .route("/health", get(health))
-        .route("/api/v1/datasets/search", post(search_datasets))
+        .route("/api/v1/datasets/search", post(search_datasets).layer(DefaultBodyLimit::max(MAX_SEARCH_BYTES)))
         .route("/api/v1/datasets/{id_and_format}", get(retrieve_dataset_or_export))
         .route("/api/v1/filters", get(retrieve_filters))
         .route("/api/v1/filters/{key}/values", get(retrieve_filter_values))
@@ -156,6 +160,9 @@ async fn search_datasets(State(state): State<AppState>, headers: HeaderMap, body
 
 /// The query of the body. A `null` is as good as a missing member, as the clients of this API expect.
 fn parse_query(body: &[u8]) -> Result<DatasetSearchQuery, ApiError> {
+    if body.len() > MAX_SEARCH_BYTES {
+        return Err(ApiError::BadRequest(format!("The search is larger than {MAX_SEARCH_BYTES} bytes")));
+    }
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(DatasetSearchQuery::default());
     }

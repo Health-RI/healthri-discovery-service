@@ -581,6 +581,27 @@ async fn a_search_that_is_not_json_is_a_400() {
     assert_eq!(answer.json()["status"], 400);
 }
 
+#[tokio::test]
+async fn a_search_larger_than_a_mebibyte_is_refused_before_it_is_parsed() {
+    let rig = rig().await;
+    let huge = format!(r#"{{"query": "{}"}}"#, "a".repeat(1024 * 1024 + 1));
+
+    let answer = search(&rig.app, &huge).await;
+
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn a_search_of_a_mebibyte_or_less_is_parsed() {
+    let rig = rig().await;
+    search_mock(&rig.ckan, json!({})).await;
+    let padded = format!(r#"{{"query": "x", "pad": "{}"}}"#, " ".repeat(1000));
+
+    let answer = search(&rig.app, &padded).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
 // ---- filters ----
 
 #[tokio::test]
