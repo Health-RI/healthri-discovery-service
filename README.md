@@ -163,10 +163,24 @@ Like the other Health-RI repositories:
 - **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org) and are checked on pull
   requests (`commitlint.yml`).
 - **CodeQL** and a weekly **Trivy** scan of the image; **Dependabot** for Cargo, the Dockerfile and the workflows.
-- **A release is a version tag.** Set the version in `Cargo.toml` and `Cargo.lock`, then push `vX.Y.Z`. The release
-  workflow checks the licences (ORT), checks that the tag equals the version, builds and scans the image, pushes it to
-  `ghcr.io/health-ri/healthri-discovery-service` as `X.Y.Z`, `X.Y` and the commit SHA, and creates the GitHub release
-  with generated notes and the SBOM. Nothing is deployed: change the image tag in healthri-infra-as-code.
+- **Releases** are made by hand, see [Releasing](#releasing).
+- **SonarCloud** scans the source when the `SONAR_TOKEN` secret is set; without it the job is skipped.
+
+## Releasing
+
+Actions > Release > Run workflow, on the default branch. Choose `bump` (`patch`, `minor` or `major`) and leave
+`dry_run` off to publish.
+
+- The version is the latest `vX.Y.Z` tag raised by `bump`. The first release is `1.0.0`, whatever `bump` says.
+- The run refuses a commit whose `test-summary` check has not succeeded.
+- It writes the version into `Cargo.toml` and `Cargo.lock` on a release commit, builds and scans the image from that
+  commit (a CRITICAL finding fails the run), then pushes:
+  - `ghcr.io/health-ri/healthri-discovery-service:X.Y.Z`, `:X.Y` and `:<full commit SHA>`, with an SBOM and provenance;
+  - the tag `vX.Y.Z` and a GitHub release with generated notes.
+- The release commit is reachable from the tag only; `main` keeps the `0.0.0` placeholder. Nothing is deployed: change
+  the image tag in healthri-infra-as-code.
+- **Dry run** (`dry_run` on): builds and scans the image and shows the version in the run summary; it publishes
+  nothing, not even the tag.
 
 ## Licence
 
