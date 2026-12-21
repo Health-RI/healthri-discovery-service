@@ -22,7 +22,7 @@ The contract is [openapi/discovery.yaml](openapi/discovery.yaml).
 
 | | |
 |---|---|
-| `POST /api/v1/datasets/search` | Search: free text (fuzzy), facets, sort, paging. Answers the count, the datasets and the filters of the result. |
+| `POST /api/v1/datasets/search` | Search: free text (fuzzy, `edismax`), facets, sort, paging. Answers the count, the datasets and the filters of the result. |
 | `GET /api/v1/datasets/{id}` | One dataset, with its help texts and the series it is in. |
 | `GET /api/v1/datasets/{id}.{jsonld,rdf,ttl}` | The dataset as CKAN serializes it, as an attachment. The `Authorization` header of the caller is passed on to CKAN. |
 | `GET /api/v1/filters` | The filters on offer, in groups, with ranges and help texts. |
@@ -151,7 +151,20 @@ python3 tools/parity.py ... filters
 
 Expect differences exactly for the removed and added properties, and for what the Java service cannot read (it crashes
 on the v2.1 fields `alternate_identifier`, `provenance` and `was_generated_by[].dct_type`, so put a proxy between it
-and CKAN that drops them).
+and CKAN that drops them). The search differs from the Java service on purpose in three places: the free text is read by
+Solr's `edismax` parser (the Java service sends `cancer~1` to CKAN's default `dismax`, where the suffix is a stray token
+`1` and nonsense matches most of the catalogue), results are ranked by relevance, and a dataset without an identifier is
+found like any other (the Java service hides it).
+
+### Checking the free-text search
+
+`tools/search_behaviour.py` asks a running service questions only the real Solr can answer: a typo finds the same
+datasets as the word, nonsense finds nothing, and input that looks like Solr syntax (`AND`, `"`, `~2`, `{!dismax}`)
+is answered, not refused. Run it after a change of how the query is built, against any CKAN with a few datasets:
+
+```sh
+python3 tools/search_behaviour.py --dds http://localhost:8080
+```
 
 ## CI and releases
 

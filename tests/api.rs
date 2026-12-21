@@ -458,6 +458,7 @@ async fn a_search_asks_ckan_for_the_text_the_facets_the_sort_and_the_page() {
         &rig.ckan,
         json!({
             "q": "cancer~1 a\\:b",
+            "defType": "edismax",
             "fq": "theme:(\"HEAL\" OR \"EDUC\") AND number_of_records:[5 TO *]",
             "sort": "title_string asc, score desc",
             "rows": 5,
@@ -476,6 +477,51 @@ async fn a_search_asks_ckan_for_the_text_the_facets_the_sort_and_the_page() {
             {"source": "beacon", "type": "DROPDOWN", "key": "ignored", "value": "x", "operator": "="}]}"#,
     )
     .await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+/// The members of the one search request that reached CKAN.
+async fn the_search_ckan_received(ckan: &MockServer) -> Value {
+    let requests = ckan.received_requests().await.unwrap();
+    let searches: Vec<_> = requests.iter().filter(|r| r.url.path().ends_with("enhanced_package_search")).collect();
+    assert_eq!(searches.len(), 1);
+    serde_json::from_slice(&searches[0].body).unwrap()
+}
+
+#[tokio::test]
+async fn the_free_text_is_read_by_the_edismax_parser_so_the_fuzzy_operator_is_one() {
+    // With CKAN's default parser, dismax, `~1` is a stray token `1` that most datasets contain.
+    let rig = rig().await;
+    search_mock(&rig.ckan, json!({"q": "epidemiolgy~2", "defType": "edismax"})).await;
+
+    let answer = search(&rig.app, r#"{"query": "epidemiolgy"}"#).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_search_without_text_does_not_name_a_parser() {
+    for body in [r#"{}"#, r#"{"query": ""}"#, r#"{"query": "   "}"#, r#"{"query": null}"#] {
+        let rig = rig().await;
+        search_mock(&rig.ckan, json!({"rows": 10})).await;
+
+        let answer = search(&rig.app, body).await;
+
+        assert_eq!(answer.status, StatusCode::OK, "{body}");
+        let sent = the_search_ckan_received(&rig.ckan).await;
+        assert!(sent.get("defType").is_none(), "{body}: {sent}");
+    }
+}
+
+#[tokio::test]
+async fn text_that_looks_like_solr_syntax_reaches_ckan_escaped_under_edismax() {
+    // edismax reads operators, so what the user types must arrive with its syntax characters escaped. The double
+    // quote stays: it is how a user asks for a phrase.
+    let rig = rig().await;
+    search_mock(&rig.ckan, json!({"q": "\\(a\\) \\-b \"c\" x\\:y", "defType": "edismax"})).await;
+
+    let answer = search(&rig.app, r#"{"query": "(a) -b \"c\" x:y"}"#).await;
 
     assert_eq!(answer.status, StatusCode::OK);
 }

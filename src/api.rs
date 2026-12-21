@@ -193,6 +193,9 @@ pub async fn search_datasets_in_ckan(
     let mut request = Map::new();
     if let Some(text) = query.query.as_deref() {
         request.insert("q".into(), json!(search::apply_fuzzy(&search::escape(text))));
+        if !text.trim().is_empty() {
+            request.insert("defType".into(), json!(search::TEXT_QUERY_PARSER));
+        }
     }
     request.insert("fq".into(), json!(search::facet_query(query)));
     request.insert(

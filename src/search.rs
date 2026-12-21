@@ -40,6 +40,15 @@ pub fn escape(query: &str) -> String {
     escaped
 }
 
+/// The Solr query parser CKAN is asked to read the free text with.
+///
+/// It has to be `edismax`. CKAN's default parser, `dismax`, has no fuzzy operator: it takes `cancer~1` as the word
+/// `cancer` plus a stray token `1`, which the query matches OR-wise, so every dataset that has a `1` anywhere in its
+/// text (nearly all of them) is a hit and a word nobody wrote, such as `xyzzyq~1`, finds most of the catalogue.
+/// `edismax` keeps the field weights and `mm` of CKAN and reads `~1` as a real edit distance. The text is escaped
+/// before it is sent, so the user cannot add other operators with it.
+pub const TEXT_QUERY_PARSER: &str = "edismax";
+
 /// Appends Solr's fuzzy operator to each term so typos still match: a quarter of the length of the term in edits,
 /// at most two, over its real length (the escaping backslashes do not count). Numbers stay exact.
 pub fn apply_fuzzy(query: &str) -> String {
