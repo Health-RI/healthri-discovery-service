@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 Stichting Health-RI
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Findings in the base image (gcr.io/distroless/cc-debian12:nonroot, Debian 12.15) that a rebuild cannot fix:
+# the newest image still ships these package versions, and distroless has no package manager to upgrade them.
+# Each is a package the binary does not use. The entries expire, so that they are looked at again, and
+# a newer base image makes them moot sooner. A static musl build on `scratch` would remove the question.
+
+vulnerabilities:
+  - id: DLA-4845-1
+    statement: "Root certificates of the base image, which the service does not read (rustls uses the compiled-in webpki-roots)."
+    expired_at: 2027-01-31
+  - id: CVE-2026-115819
+    statement: "glibc of the base image. Nothing in the service calls iconv, wide scanf or glob, and the image has no setuid program. Fixed in 2.36-9+deb12u15."
+    expired_at: 2027-01-31
+  - id: CVE-2026-121758
+    statement: "glibc of the base image. Nothing in the service calls iconv, wide scanf or glob, and the image has no setuid program. Fixed in 2.36-9+deb12u15."
+    expired_at: 2027-01-31
+  - id: CVE-2026-126765
+    statement: "glibc of the base image. Nothing in the service calls iconv, wide scanf or glob, and the image has no setuid program. Fixed in 2.36-9+deb12u15."
+    expired_at: 2027-01-31
+  - id: CVE-2026-136270
+    statement: "glibc of the base image. Nothing in the service calls iconv, wide scanf or glob, and the image has no setuid program. Fixed in 2.36-9+deb12u15."
+    expired_at: 2027-01-31
+  - id: CVE-2026-35189
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-42767
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-54872
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-54874
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-63072
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-63074
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-63076
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-75803
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-75805
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-75806
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-77696
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: CVE-2026-84782
+    statement: "OpenSSL of the base image. The binary does not load it (rustls with ring, `ldd` shows libc, libm and libgcc_s only), and the image has no other program."
+    expired_at: 2027-01-31
+  - id: DLA-4792-1
+    statement: "Time zone data of the base image, which the service does not read (the source has no local-time calls)."
+    expired_at: 2027-01-31
+  - id: DLA-4854-1
+    statement: "Time zone data of the base image, which the service does not read (the source has no local-time calls)."
+    expired_at: 2027-01-31
+  - id: DLA-4867-1
+    statement: "Time zone data of the base image, which the service does not read (the source has no local-time calls)."
+    expired_at: 2027-01-31

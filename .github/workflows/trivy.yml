@@ -50,6 +50,7 @@ jobs:
           output: trivy-results.sarif
           severity: CRITICAL,HIGH
           ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
           vuln-type: os,library
           hide-progress: true
           exit-code: "0"
