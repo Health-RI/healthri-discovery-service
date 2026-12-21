@@ -115,6 +115,10 @@ jobs:
             type=raw,value=${{ steps.version.outputs.version }}
             type=raw,value=${{ steps.version.outputs.minor }}
             type=raw,value=${{ steps.stamp.outputs.sha }}
+          # The revision label would be GITHUB_SHA, the commit before the release commit.
+          labels: |
+            org.opencontainers.image.revision=${{ steps.stamp.outputs.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
 
       - uses: docker/setup-buildx-action@v4
 
