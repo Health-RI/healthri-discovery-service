@@ -105,6 +105,31 @@ jobs:
           docker logs dds
           exit 1
 
+  # Not in test-summary: without the SONAR_TOKEN secret the scan is skipped and CI stays green.
+  sonar:
+    name: SonarCloud scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # SonarCloud needs the history to attribute new code
+          fetch-depth: 0
+
+      # Skipped for Dependabot runs and while no SONAR_TOKEN secret exists (secrets are not passed to Dependabot).
+      - name: SonarCloud scan
+        if: github.actor != 'dependabot[bot]' && env.SONAR_TOKEN != ''
+        uses: SonarSource/sonarqube-scan-action@v8
+        with:
+          skipSignatureVerification: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+
   # The one check the branch ruleset requires: it fails when any job above failed or was skipped.
   test-summary:
     runs-on: ubuntu-latest
