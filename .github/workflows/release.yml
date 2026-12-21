@@ -157,6 +157,9 @@ jobs:
         with:
           sarif_file: trivy-results.sarif
           category: trivy
+          # The checkout is the release commit, which exists only on this runner until the tag is pushed.
+          sha: ${{ github.sha }}
+          ref: ${{ github.ref }}
 
       # Accepted findings go in .trivyignore with a comment saying why.
       - name: Trivy scan (fail on CRITICAL)
