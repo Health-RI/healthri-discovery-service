@@ -96,14 +96,16 @@ CKAN_URL=http://localhost:5500 cargo run --release
 curl localhost:8080/health
 ```
 
-With Docker (the image is small, runs as a non-root user and has a health check):
+With Docker (the image is about 10 MB, runs as a non-root user and has a health check):
 
 ```sh
 docker build -t healthri-discovery-service .
 docker run --rm -p 8080:8080 -e CKAN_URL=http://host.docker.internal:5500 healthri-discovery-service
 ```
 
-The image is built from a pinned Rust toolchain. TLS to CKAN uses the bundled Mozilla root certificates, so a CKAN
+The image holds one file: a static (musl) binary on `scratch`. It has no operating system, no shell and no packages,
+so there is nothing for a vulnerability scanner to find but the Rust dependencies, which Dependabot watches. The build
+fails if the binary turns out to be dynamically linked. TLS to CKAN uses the bundled Mozilla root certificates, so a CKAN
 behind a private CA needs the root added to the build.
 
 ## Develop
@@ -114,7 +116,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-Built and tested with Rust 1.90 (the image) and 1.99.
+Built and tested with Rust 1.99 (the image and locally).
 
 | | |
 |---|---|
