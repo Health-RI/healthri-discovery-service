@@ -35,16 +35,14 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, title) = self.parts();
-        if status.is_server_error() {
-            tracing::error!("{self}");
-        } else {
-            tracing::warn!("{self}");
-        }
         let body = ErrorResponse {
             title: Some(title.to_string()),
             status: Some(i64::from(status.as_u16())),
             detail: Some(self.to_string()),
         };
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        // the access log line of the request tells what went wrong; there is no second line
+        response.extensions_mut().insert(crate::observability::ErrorLog::of(&self.to_string()));
+        response
     }
 }

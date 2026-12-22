@@ -1051,6 +1051,58 @@ async fn health_does_not_need_ckan() {
 }
 
 #[tokio::test]
+async fn cors_lets_a_browser_send_the_trace_headers_and_read_the_request_id() {
+    let rig = rig().await;
+    show(&rig.ckan, "abc", package()).await;
+    let preflight = Request::builder()
+        .method("OPTIONS")
+        .uri("/api/v1/datasets/search")
+        .header("origin", "http://localhost:3000")
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "content-type,traceparent,x-request-id")
+        .body(Body::empty())
+        .unwrap();
+
+    let answer = send(&rig.app, preflight).await;
+
+    assert_eq!(answer.headers["access-control-allow-origin"], "http://localhost:3000");
+    let allowed = answer.headers["access-control-allow-headers"].to_str().unwrap().to_lowercase();
+    assert!(allowed.contains("traceparent") && allowed.contains("x-request-id"), "{allowed}");
+
+    let real =
+        Request::get("/api/v1/datasets/abc").header("origin", "http://localhost:3000").body(Body::empty()).unwrap();
+    let answer = send(&rig.app, real).await;
+    assert_eq!(answer.headers["access-control-allow-origin"], "http://localhost:3000");
+    assert!(answer.headers["access-control-expose-headers"].to_str().unwrap().contains("x-request-id"));
+    assert!(answer.headers.contains_key("x-request-id"));
+}
+
+#[tokio::test]
+async fn cors_matches_an_origin_that_is_set_with_a_closing_slash() {
+    let ckan = MockServer::start().await;
+    let config = Config {
+        ckan_url: ckan.uri(),
+        port: 0,
+        default_language: None,
+        cors_origins: vec!["https://catalogus.healthdata.nl/".to_string(), "https://other.example".to_string()],
+        ckan_timeout: std::time::Duration::from_secs(5),
+        query_fields: None,
+        phrase_fields: None,
+        help_texts: Default::default(),
+        datasets: DatasetSettings::from_env(),
+    };
+    let app = app(config).unwrap();
+
+    for origin in ["https://catalogus.healthdata.nl", "https://other.example"] {
+        let answer = send(&app, Request::get("/health").header("origin", origin).body(Body::empty()).unwrap()).await;
+        assert_eq!(answer.headers["access-control-allow-origin"], origin);
+    }
+    let other =
+        send(&app, Request::get("/health").header("origin", "https://evil.example").body(Body::empty()).unwrap()).await;
+    assert!(other.headers.get("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
 async fn cors_allows_the_configured_origin_only() {
     let rig = rig().await;
     let preflight = |origin: &str| {
@@ -1288,6 +1340,44 @@ mod access_log {
         assert_eq!(line["has_authorization"], true);
         assert_eq!(line["query_len"], "my s3cr3t search text".len());
         assert!(line.get("authorization").is_none() && line.get("cookie").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_is_one_short_line_that_tells_what_went_wrong() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        not_found(&rig.ckan, "missing").await;
+
+        get(&rig.app, "/api/v1/datasets/missing").await;
+
+        assert_eq!(logged.text().lines().count(), 1, "{}", logged.text());
+        let line = logged.only_request();
+        assert_eq!(line["error"], "Dataset missing not found");
+        assert!(line.get("message").is_none() && line.get("target").is_none() && line.get("origin").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_credentials_of_a_url_in_an_error_are_not_logged() {
+        let (logged, _guard) = capture();
+        let ckan = "http://user:s3cr3t@127.0.0.1:9";
+        let config = Config {
+            ckan_url: ckan.to_string(),
+            port: 0,
+            default_language: None,
+            cors_origins: vec![],
+            ckan_timeout: std::time::Duration::from_secs(1),
+            query_fields: None,
+            phrase_fields: None,
+            help_texts: Default::default(),
+            datasets: DatasetSettings::from_env(),
+        };
+        let app = healthri_discovery_service::app_with(config, Observability::default()).unwrap();
+
+        let answer = search(&app, "{}").await;
+
+        assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(logged.only_request()["error"].is_string());
+        assert!(!logged.text().contains("s3cr3t"), "{}", logged.text());
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@
 //!
 //! The access log line (target `access_log`, event `http.request`) has: `request_id`, `trace_id`, `method`, `route` (the
 //! matched route, never the path or the query), `status`, `latency_ms`, `client_ip`, `user_agent`, `origin`,
-//! `accept_language`, `has_authorization` (a boolean, the header itself is never read into a log), `bytes` and, for a
+//! `accept_language`, `has_authorization` (a boolean, the header itself is never read into a log), `bytes`, the `error` of a failed request (cut at 200 characters, credentials in URLs left out) and, for a
 //! search, `query_len` and `query_hash` of the free text (never the text). A 4xx is logged at WARN, a 5xx at ERROR.
 //!
 //! Client addresses are personal data: they are shortened before they reach a log line or a span
@@ -199,6 +199,33 @@ impl SearchLog {
     }
 }
 
+/// What went wrong, for the access log line of the request: the answer's error, cut short. The error handler puts it
+/// in the response, so a failed request is still one line.
+#[derive(Debug, Clone)]
+pub struct ErrorLog(pub String);
+
+impl ErrorLog {
+    /// Credentials in a URL (`https://user:password@host`) are not logged, and the text is cut at 200 characters.
+    pub fn of(text: &str) -> Self {
+        let mut clean = String::with_capacity(text.len().min(256));
+        let mut rest = text;
+        while let Some(at) = rest.find("://") {
+            let (head, tail) = rest.split_at(at + 3);
+            clean.push_str(head);
+            let authority = tail.split(['/', ' ', ')', '"']).next().unwrap_or("");
+            match authority.rfind('@') {
+                Some(user_end) => {
+                    clean.push_str("***@");
+                    rest = &tail[user_end + 1..];
+                }
+                None => rest = tail,
+            }
+        }
+        clean.push_str(rest);
+        Self(clean.chars().take(200).collect())
+    }
+}
+
 fn random_hex(bytes: usize) -> String {
     let mut rng = rand::rng();
     (0..bytes).map(|_| format!("{:02x}", rng.random::<u8>())).collect()
@@ -294,6 +321,7 @@ pub async fn access_log(State(settings): State<Observability>, request: Request,
         response.headers_mut().insert(REQUEST_ID, value);
     }
     let search = response.extensions().get::<SearchLog>().cloned();
+    let error = response.extensions().get::<ErrorLog>().map(|logged| logged.0.clone());
     let latency_ms = (started.elapsed().as_secs_f64() * 1_000_000.0).round() / 1000.0;
 
     span.record("http.response.status_code", status);
@@ -321,7 +349,7 @@ pub async fn access_log(State(settings): State<Observability>, request: Request,
                 bytes,
                 query_len,
                 query_hash,
-                "request"
+                error = error.as_deref(),
             )
         };
     }
@@ -395,10 +423,11 @@ where
             .flatten_event(true)
             .with_current_span(false)
             .with_span_list(false)
+            .with_target(false)
             .with_writer(writer)
             .boxed()
     } else {
-        tracing_subscriber::fmt::layer().with_writer(writer).boxed()
+        tracing_subscriber::fmt::layer().with_target(false).with_writer(writer).boxed()
     }
 }
 
@@ -513,6 +542,19 @@ mod tests {
         ] {
             assert_eq!(parse_traceparent(invalid), None, "{invalid}");
         }
+    }
+
+    #[test]
+    fn an_error_is_cut_short_and_has_no_credentials_in_a_url() {
+        let text =
+            "error sending request for url (https://user:s3cr3t@ckan.internal:5000/api/3/action/x?id=1): refused";
+        let ErrorLog(clean) = ErrorLog::of(text);
+        assert_eq!(
+            clean,
+            "error sending request for url (https://***@ckan.internal:5000/api/3/action/x?id=1): refused"
+        );
+        assert_eq!(ErrorLog::of(&"x".repeat(500)).0.len(), 200);
+        assert_eq!(ErrorLog::of("Dataset a@b not found").0, "Dataset a@b not found");
     }
 
     #[test]

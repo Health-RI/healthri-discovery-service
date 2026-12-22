@@ -61,7 +61,7 @@ Environment variables.
 | `CKAN_URL` | `http://localhost:5000` | base URL of CKAN |
 | `PORT` | `8080` | port to listen on |
 | `DEFAULT_ACCEPT_LANGUAGE` | `en-GB` | language when a request names none |
-| `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated |
+| `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated, each as the browser sends it (`https://host`, a closing slash is ignored). The service answers the preflight itself, and allows the headers `accept`, `authorization`, `content-type`, `x-requested-with`, `traceparent`, `tracestate` and `x-request-id`; `x-request-id` is exposed to the browser. A proxy in front (API Management, an ingress) must not add CORS headers of its own, or the browser sees two |
 | `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
 | `SEARCH_QUERY_FIELDS` | the weights below | the fields of the free text search and their weights (Solr `qf`): `field^weight` separated by spaces. `ckan` leaves them to CKAN. A value that is not a list of those is logged and the default is used |
 | `SEARCH_PHRASE_FIELDS` | twice the weights of the title, keywords, description and terms (below) | the fields a phrase is boosted in: `field^weight` separated by spaces. `none` turns the boost off |
@@ -173,6 +173,7 @@ ERROR for a 5xx:
 | `client_ip` | the client address, shortened by `LOG_CLIENT_IP_MODE` (client addresses are personal data) |
 | `user_agent`, `origin`, `accept_language` | the headers, cut at 256 characters |
 | `has_authorization` | `true` when the request has an `Authorization` header; the header is never logged |
+| `error` | of a failed request: what went wrong, cut at 200 characters, credentials in URLs left out. A failed request is still one line |
 | `query_len`, `query_hash` | of a search: the length of the free text and the first 8 bytes of the SHA-256 of the text trimmed and in lower case, so the same search has the same hash; the text is never logged |
 
 The client address is the entry of `X-Forwarded-For` that the first proxy you do not trust added: with

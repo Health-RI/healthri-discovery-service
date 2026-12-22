@@ -38,11 +38,23 @@ pub fn app_with(
 ) -> Result<Router, Box<dyn std::error::Error>> {
     let ckan = ckan::Ckan::new(&config.ckan_url, config.ckan_timeout)?;
 
-    let origins: Vec<HeaderValue> = config.cors_origins.iter().filter_map(|o| o.parse().ok()).collect();
+    // a browser sends the origin without a closing slash, so `https://example.org/` in the settings must still match
+    let origins: Vec<HeaderValue> =
+        config.cors_origins.iter().filter_map(|o| o.trim_end_matches('/').parse().ok()).collect();
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
         .allow_methods([Method::POST, Method::OPTIONS, Method::GET])
-        .allow_headers([header::ACCEPT, header::AUTHORIZATION, header::CONTENT_TYPE, "x-requested-with".parse()?]);
+        .allow_headers([
+            header::ACCEPT,
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            "x-requested-with".parse()?,
+            // a browser that traces its calls sends these; without them the preflight refuses the call
+            "traceparent".parse()?,
+            "tracestate".parse()?,
+            "x-request-id".parse()?,
+        ])
+        .expose_headers(["x-request-id".parse()?]);
 
     let state = api::AppState { ckan, config: Arc::new(config), help_loader: help_source::HelpLoader::new()? };
     Ok(api::router(state)
