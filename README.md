@@ -90,9 +90,10 @@ field, at weight 1):
 The `search_*` fields exist because the CKAN extension indexes them (a property that says `solr: {search: true}` in the
 schema gets one): the property's text in every language and, for a term such as a SNOMED concept, its labels in every
 language, so a Dutch word finds a dataset whatever the language of the request. The labels of terms that have none come
-from a CSV file (`ckan gdi-userportal translations import`, in the extension's README). Datasets are only findable through
-a `search_*` field after they have been indexed again (`ckan search-index rebuild`); the free text goes on working
-meanwhile, because the fields exist in Solr (as empty ones) as soon as the CKAN extension has started.
+from a CSV file (`ckan gdi-userportal translations import`, in the extension's README). **Deploy the CKAN extension first.** The fields are added to the Solr core when CKAN starts; a service that asks for
+fields the core does not have gets an error from Solr (`undefined field`), so a search fails until CKAN has run. Datasets
+are only findable through a `search_*` field after they have been indexed again (`ckan search-index rebuild`); the free
+text goes on working meanwhile. To run against a CKAN without them set `SEARCH_QUERY_FIELDS=ckan`.
 
 `DATASETS_FILTER_GROUPS` sets which filters there are, their type and their group:
 
