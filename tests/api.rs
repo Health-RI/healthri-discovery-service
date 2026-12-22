@@ -1070,3 +1070,348 @@ async fn cors_allows_the_configured_origin_only() {
     let other = send(&rig.app, preflight("http://evil.example")).await;
     assert!(other.headers.get("access-control-allow-origin").is_none());
 }
+
+// ---- the access log ----
+
+mod access_log {
+    use std::io::Write;
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
+
+    use axum::extract::ConnectInfo;
+    use tracing_subscriber::fmt::MakeWriter;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::EnvFilter;
+
+    use healthri_discovery_service::observability::{IpMode, Observability};
+
+    use super::*;
+
+    /// Everything the service logs while a test runs.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Logged {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Logged {
+        type Writer = Logged;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl Logged {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+
+        /// The access log lines, as JSON.
+        fn requests(&self) -> Vec<Value> {
+            self.text()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}")))
+                .filter(|line| line["event"] == "http.request")
+                .collect()
+        }
+
+        fn only_request(&self) -> Value {
+            let mut requests = self.requests();
+            assert_eq!(requests.len(), 1, "one access log line expected: {}", self.text());
+            requests.remove(0)
+        }
+    }
+
+    fn capture() -> (Logged, tracing::subscriber::DefaultGuard) {
+        let logged = Logged::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(EnvFilter::new("info"))
+            .with(healthri_discovery_service::observability::log_layer(true, logged.clone()));
+        (logged, tracing::subscriber::set_default(subscriber))
+    }
+
+    async fn observed(observability: Observability) -> Rig {
+        let ckan = MockServer::start().await;
+        let config = Config {
+            ckan_url: ckan.uri(),
+            port: 0,
+            default_language: Some("en-GB".to_string()),
+            cors_origins: vec!["http://localhost:3000".to_string()],
+            ckan_timeout: std::time::Duration::from_secs(5),
+            query_fields: healthri_discovery_service::search::query_fields(None),
+            phrase_fields: healthri_discovery_service::search::phrase_fields(None),
+            help_texts: Default::default(),
+            datasets: DatasetSettings::from_env(),
+        };
+        let app = healthri_discovery_service::app_with(config, observability).expect("the app builds");
+        Rig { app, ckan }
+    }
+
+    async fn search_answer(ckan: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path(format!("{ACTION}enhanced_package_search")))
+            .respond_with(action_result(json!({"count": 0, "results": [], "search_facets": {}})))
+            .mount(ckan)
+            .await;
+    }
+
+    fn search_request() -> axum::http::request::Builder {
+        Request::post("/api/v1/datasets/search").header("content-type", "application/json")
+    }
+
+    #[tokio::test]
+    async fn a_request_is_logged_with_its_fields() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        search_answer(&rig.ckan).await;
+        let request = search_request()
+            .header("x-request-id", "req-123")
+            .header("x-forwarded-for", "198.51.100.7, 203.0.113.99")
+            .header("user-agent", "curl/8.0")
+            .header("origin", "http://localhost:3000")
+            .header("accept-language", "nl-NL,nl;q=0.9")
+            .body(Body::from(r#"{"query": "diabetes"}"#))
+            .unwrap();
+
+        let answer = send(&rig.app, request).await;
+
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.headers["x-request-id"], "req-123");
+        let line = logged.only_request();
+        assert_eq!(line["level"], "INFO");
+        assert_eq!(line["request_id"], "req-123");
+        assert_eq!(line["method"], "POST");
+        assert_eq!(line["route"], "/api/v1/datasets/search");
+        assert_eq!(line["status"], 200);
+        assert!(line["latency_ms"].as_f64().unwrap() >= 0.0);
+        assert_eq!(line["client_ip"], "203.0.113.0", "the last entry of one trusted proxy, shortened");
+        assert_eq!(line["user_agent"], "curl/8.0");
+        assert_eq!(line["origin"], "http://localhost:3000");
+        assert_eq!(line["accept_language"], "nl-NL,nl;q=0.9");
+        assert_eq!(line["has_authorization"], false);
+        assert_eq!(line["bytes"].as_u64().unwrap(), answer.body.len() as u64);
+        assert_eq!(line["query_len"], 8);
+        assert_eq!(line["query_hash"].as_str().unwrap().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn the_route_is_the_pattern_and_an_unknown_path_is_unmatched() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        show(&rig.ckan, "abc-123", package()).await;
+
+        get(&rig.app, "/api/v1/datasets/abc-123?token=hunter2").await;
+        get(&rig.app, "/wp-login.php").await;
+
+        let lines = logged.requests();
+        assert_eq!(lines[0]["route"], "/api/v1/datasets/{id_and_format}");
+        assert_eq!(lines[1]["route"], "unmatched");
+        assert_eq!(lines[1]["status"], 404);
+        assert!(!logged.text().contains("abc-123"), "the dataset id of the path is not logged");
+        assert!(!logged.text().contains("hunter2"), "the query string is not logged");
+    }
+
+    #[tokio::test]
+    async fn a_request_id_is_made_when_none_is_given_or_it_is_not_safe_to_log() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+
+        let plain = get(&rig.app, "/health").await;
+        let unsafe_id = send(
+            &rig.app,
+            Request::get("/health").header("x-request-id", "a\"b} {\"event\":\"forged\"").body(Body::empty()).unwrap(),
+        )
+        .await;
+
+        for answer in [&plain, &unsafe_id] {
+            let id = answer.headers["x-request-id"].to_str().unwrap();
+            assert_eq!(id.len(), 32);
+            assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+        assert_ne!(plain.headers["x-request-id"], unsafe_id.headers["x-request-id"]);
+        assert!(!logged.text().contains("forged"));
+    }
+
+    #[tokio::test]
+    async fn a_4xx_is_logged_at_warn_and_a_5xx_at_error() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        not_found(&rig.ckan, "missing").await;
+        Mock::given(method("POST"))
+            .and(path(format!("{ACTION}enhanced_package_search")))
+            .respond_with(ResponseTemplate::new(500).set_body_json(json!({"success": false})))
+            .mount(&rig.ckan)
+            .await;
+
+        assert_eq!(get(&rig.app, "/api/v1/datasets/missing").await.status, StatusCode::NOT_FOUND);
+        assert_eq!(search(&rig.app, r#"{"query": "x"}"#).await.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+        let lines = logged.requests();
+        assert_eq!((lines[0]["status"].as_u64(), lines[0]["level"].as_str()), (Some(404), Some("WARN")));
+        assert_eq!((lines[1]["status"].as_u64(), lines[1]["level"].as_str()), (Some(500), Some("ERROR")));
+        assert_eq!(lines[1]["query_len"], 1, "a search that fails is logged with its length too");
+    }
+
+    #[tokio::test]
+    async fn secrets_and_the_search_text_are_not_logged() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        search_answer(&rig.ckan).await;
+        let request = Request::post("/api/v1/datasets/search?api_key=s3cr3t-in-the-query")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer s3cr3t-bearer-token")
+            .header("cookie", "session=s3cr3t-cookie")
+            .header("x-api-key", "s3cr3t-api-key")
+            .body(Body::from(r#"{"query": "my s3cr3t search text", "filters": []}"#))
+            .unwrap();
+
+        send(&rig.app, request).await;
+        send(
+            &rig.app,
+            Request::get("/api/v1/datasets/nothing.ttl?token=s3cr3t-in-the-query")
+                .header("authorization", "Bearer s3cr3t-bearer-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        let text = logged.text();
+        assert!(!text.contains("s3cr3t"), "a secret reached the log: {text}");
+        let line = &logged.requests()[0];
+        assert_eq!(line["has_authorization"], true);
+        assert_eq!(line["query_len"], "my s3cr3t search text".len());
+        assert!(line.get("authorization").is_none() && line.get("cookie").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_same_search_has_the_same_hash_whatever_its_case() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        search_answer(&rig.ckan).await;
+
+        search(&rig.app, r#"{"query": "Diabetes"}"#).await;
+        search(&rig.app, r#"{"query": "  diabetes "}"#).await;
+        search(&rig.app, r#"{"query": "asthma"}"#).await;
+
+        let hashes: Vec<_> = logged.requests().iter().map(|l| l["query_hash"].as_str().unwrap().to_string()).collect();
+        assert_eq!(hashes[0], hashes[1]);
+        assert_ne!(hashes[0], hashes[2]);
+    }
+
+    #[tokio::test]
+    async fn the_request_id_and_a_traceparent_go_on_to_ckan() {
+        let (_logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        search_answer(&rig.ckan).await;
+        let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+        let request = search_request()
+            .header("x-request-id", "req-42")
+            .header("traceparent", format!("00-{trace}-00f067aa0ba902b7-01"))
+            .body(Body::from("{}"))
+            .unwrap();
+        send(&rig.app, request).await;
+
+        let calls = rig.ckan.received_requests().await.unwrap();
+        let call = calls.iter().find(|r| r.url.path().ends_with("enhanced_package_search")).unwrap();
+        assert_eq!(call.headers["x-request-id"], "req-42");
+        let traceparent = call.headers["traceparent"].to_str().unwrap().to_string();
+        let parts: Vec<&str> = traceparent.split('-').collect();
+        assert_eq!((parts[0], parts[1], parts[3]), ("00", trace, "01"), "the trace of the caller goes on");
+        assert_eq!(parts[2].len(), 16);
+        assert_ne!(parts[2], "00f067aa0ba902b7", "with a span of this service");
+    }
+
+    #[tokio::test]
+    async fn a_traceparent_is_made_when_none_comes_in_and_a_bad_one_is_replaced() {
+        let (_logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        search_answer(&rig.ckan).await;
+
+        search(&rig.app, "{}").await;
+        let bad = search_request().header("traceparent", "00-not-a-trace-01").body(Body::from("{}")).unwrap();
+        send(&rig.app, bad).await;
+
+        let calls = rig.ckan.received_requests().await.unwrap();
+        assert!(calls.len() >= 2, "a search asks CKAN for more than the search: every call is correlated");
+        for call in calls {
+            let traceparent = call.headers["traceparent"].to_str().unwrap().to_string();
+            let parts: Vec<&str> = traceparent.split('-').collect();
+            assert_eq!((parts.len(), parts[0], parts[1].len(), parts[2].len(), parts[3]), (4, "00", 32, 16, "01"));
+            assert!(call.headers.get("x-request-id").is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_calls_for_merged_filter_values_carry_the_request_id_too() {
+        let (_logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        Mock::given(method("POST"))
+            .and(path(format!("{ACTION}enhanced_package_search")))
+            .respond_with(action_result(json!({"count": 1, "results": [], "search_facets": {
+                "theme": {"title": "Theme", "items": [
+                    {"name": "HEAL", "display_name": "Health", "count": 1},
+                    {"name": "HEAL2", "display_name": "Health", "count": 1}]}}})))
+            .mount(&rig.ckan)
+            .await;
+
+        send(&rig.app, Request::get("/api/v1/filters").header("x-request-id", "req-par").body(Body::empty()).unwrap())
+            .await;
+
+        let calls = rig.ckan.received_requests().await.unwrap();
+        assert!(calls.len() > 1, "the equal labels are counted in calls of their own");
+        assert!(calls.iter().all(|call| call.headers.get("x-request-id").is_some_and(|v| v == "req-par")));
+    }
+
+    #[tokio::test]
+    async fn the_client_address_follows_the_settings() {
+        let (logged, _guard) = capture();
+        let peer: SocketAddr = "192.0.2.55:4000".parse().unwrap();
+        let ask = |forwarded: Option<&str>| {
+            let mut request = Request::get("/health");
+            if let Some(forwarded) = forwarded {
+                request = request.header("x-forwarded-for", forwarded);
+            }
+            let mut request = request.body(Body::empty()).unwrap();
+            request.extensions_mut().insert(ConnectInfo(peer));
+            request
+        };
+
+        let settings = |trusted_proxies, ip_mode| Observability { trusted_proxies, ip_mode, otel: false };
+        for (observability, forwarded) in [
+            (settings(1, IpMode::Truncate), Some("1.1.1.1, 2001:db8:1234:5678::9")),
+            (settings(2, IpMode::Truncate), Some("1.1.1.1, 2001:db8:1234:5678::9")),
+            (settings(0, IpMode::Truncate), Some("1.1.1.1")),
+            (settings(1, IpMode::Truncate), None),
+            (settings(3, IpMode::Truncate), Some("1.1.1.1")),
+            (settings(1, IpMode::Full), Some("1.1.1.1")),
+            (settings(1, IpMode::None), Some("1.1.1.1")),
+            (settings(1, IpMode::Truncate), Some("not an address")),
+        ] {
+            let rig = observed(observability).await;
+            send(&rig.app, ask(forwarded)).await;
+        }
+
+        let addresses: Vec<Value> = logged.requests().iter().map(|l| l["client_ip"].clone()).collect();
+        assert_eq!(
+            addresses,
+            vec![
+                json!("2001:db8:1234::"),
+                json!("1.1.1.0"),
+                json!("192.0.2.0"),
+                json!("192.0.2.0"),
+                json!("192.0.2.0"),
+                json!("1.1.1.1"),
+                Value::Null,
+                json!("192.0.2.0"),
+            ]
+        );
+    }
+}

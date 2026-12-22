@@ -169,7 +169,14 @@ async fn resolve_series(state: &AppState, reference: &str, language: Option<&str
 async fn search_datasets(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Result<Response, ApiError> {
     let query = parse_query(&body)?;
     let language = preferred_language(&headers, &state.config);
-    Ok(Json(search_datasets_in_ckan(&state, &query, language.as_deref()).await?).into_response())
+    // the access log gets the length and a hash of the free text, never the text
+    let logged = crate::observability::SearchLog::of(query.query.as_deref());
+    let mut response = match search_datasets_in_ckan(&state, &query, language.as_deref()).await {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => error.into_response(),
+    };
+    response.extensions_mut().insert(logged);
+    Ok(response)
 }
 
 /// The query of the body. A `null` is as good as a missing member, as the clients of this API expect.

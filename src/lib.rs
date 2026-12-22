@@ -16,6 +16,7 @@ pub mod help_source;
 pub mod lenient;
 pub mod merge;
 pub mod model;
+pub mod observability;
 pub mod search;
 
 use std::sync::Arc;
@@ -23,10 +24,18 @@ use std::sync::Arc;
 use axum::http::{header, HeaderValue, Method};
 use axum::Router;
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use tower_http::trace::TraceLayer;
 
-/// The service: the routes of the API, with CORS for the origins of the settings and a log line per request.
+/// The service: the routes of the API, with CORS for the origins of the settings and a log line per request
+/// (see [`observability`]).
 pub fn app(config: config::Config) -> Result<Router, Box<dyn std::error::Error>> {
+    app_with(config, observability::Observability::from_env())
+}
+
+/// [`app`] with the settings of the access log given instead of read from the environment.
+pub fn app_with(
+    config: config::Config,
+    observability: observability::Observability,
+) -> Result<Router, Box<dyn std::error::Error>> {
     let ckan = ckan::Ckan::new(&config.ckan_url, config.ckan_timeout)?;
 
     let origins: Vec<HeaderValue> = config.cors_origins.iter().filter_map(|o| o.parse().ok()).collect();
@@ -36,5 +45,7 @@ pub fn app(config: config::Config) -> Result<Router, Box<dyn std::error::Error>>
         .allow_headers([header::ACCEPT, header::AUTHORIZATION, header::CONTENT_TYPE, "x-requested-with".parse()?]);
 
     let state = api::AppState { ckan, config: Arc::new(config), help_loader: help_source::HelpLoader::new()? };
-    Ok(api::router(state).layer(cors).layer(TraceLayer::new_for_http()))
+    Ok(api::router(state)
+        .layer(cors)
+        .layer(axum::middleware::from_fn_with_state(observability, observability::access_log)))
 }

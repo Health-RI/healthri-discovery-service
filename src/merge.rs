@@ -148,7 +148,9 @@ pub async fn exact_counts(
         let mut request = base.clone();
         request.insert("fq".into(), json!(fq));
         let (ckan, language) = (ckan.clone(), language.map(String::from));
-        calls.spawn(async move { (index, ckan.package_search(language.as_deref(), &Value::Object(request)).await) });
+        calls.spawn(crate::observability::in_request_context(async move {
+            (index, ckan.package_search(language.as_deref(), &Value::Object(request)).await)
+        }));
     }
     while let Some(done) = calls.join_next().await {
         let Ok((index, answer)) = done else { continue };

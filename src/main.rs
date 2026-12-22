@@ -2,7 +2,6 @@
 //! The dataset discovery service of the Health-RI catalogue: reads the settings and serves the API.
 
 use healthri_discovery_service::{app, config::Config};
-use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -11,9 +10,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(healthcheck());
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .init();
+    let tracer = healthri_discovery_service::observability::init_tracing();
 
     let config = Config::from_env();
     let port = config.port;
@@ -21,7 +18,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!("healthri-discovery-service listening on port {port}");
-    axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    if let Some(tracer) = tracer {
+        let _ = tracer.shutdown();
+    }
     Ok(())
 }
 

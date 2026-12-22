@@ -73,6 +73,11 @@ Environment variables.
 | `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
 | `DATASETS_STATS_ENABLED` | `true` | ask CKAN for the min and max of the `statsField`s of the filters |
 | `RUST_LOG` | `info` | log level |
+| `LOG_FORMAT` | `json` | `json` (one JSON object per line, the fields at the top level) or `text` for development |
+| `LOG_CLIENT_IP_MODE` | `truncate` | how a client address is logged: `truncate` (IPv4 /24, IPv6 /48), `full` or `none` |
+| `TRUSTED_PROXY_COUNT` | `1` | the number of proxies in front of the service that append to `X-Forwarded-For` (the Container Apps ingress is one); `0` ignores the header and logs the address of the connection |
+| `OTLP_EXPORT_ENABLED` | `false` | export traces over OTLP/gRPC, see [Logging and telemetry](#logging-and-telemetry) |
+| `OTEL_SERVICE_NAME` | `catalog-discovery` | the `service.name` of the exported traces |
 
 ### Weights of the free text search
 
@@ -154,6 +159,33 @@ filter that carry the same label as one value (in `/filters`, `/filters/{key}/va
 - It is done per filter, never across filters. Only values that are IRIs and have a label of their own merge; a value
   without a label (CKAN shows the IRI) or a keyword that is its own label stays as it is. The labels come from CKAN
   in the language of the request.
+
+## Logging and telemetry
+
+One JSON line per request (`event` is `http.request`, target `access_log`), logged at INFO, at WARN for a 4xx and at
+ERROR for a 5xx:
+
+| field | value |
+|---|---|
+| `request_id` | `X-Request-Id` of the request when it is short and made of safe characters, else a generated one; it is also in the `X-Request-Id` of the response |
+| `trace_id` | the trace of the request, see below |
+| `method`, `route`, `status`, `latency_ms`, `bytes` | the route is the matched pattern (`/api/v1/datasets/{id_and_format}`), `unmatched` for an unknown path; never the path or the query string |
+| `client_ip` | the client address, shortened by `LOG_CLIENT_IP_MODE` (client addresses are personal data) |
+| `user_agent`, `origin`, `accept_language` | the headers, cut at 256 characters |
+| `has_authorization` | `true` when the request has an `Authorization` header; the header is never logged |
+| `query_len`, `query_hash` | of a search: the length of the free text and the first 8 bytes of the SHA-256 of the text trimmed and in lower case, so the same search has the same hash; the text is never logged |
+
+The client address is the entry of `X-Forwarded-For` that the first proxy you do not trust added: with
+`TRUSTED_PROXY_COUNT=1` the last entry, with 2 the one before it. What a client puts in front of that is not believed.
+When the header is missing or too short, the address of the connection is used.
+
+Every call to CKAN carries the `X-Request-Id` of the request and a `traceparent`: the trace of the caller when it
+sent a valid one, else a new trace.
+
+With `OTLP_EXPORT_ENABLED=true` a span per request is exported over OTLP/gRPC, with the same attributes and the trace
+of the caller as its parent, and the `traceparent` sent to CKAN is the one of that span. The endpoint is
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, else `OTEL_EXPORTER_OTLP_ENDPOINT`, else `CONTAINERAPP_OTEL_TRACING_GRPC_ENDPOINT`
+(which the Container Apps OpenTelemetry agent sets, and which only takes gRPC). Without an endpoint nothing is exported.
 
 ## Run
 

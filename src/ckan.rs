@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT_LANGUAGE, AUTHORIZATION};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 
 use crate::error::ApiError;
@@ -35,7 +35,7 @@ impl Ckan {
         if let Some(language) = language {
             request = request.header(ACCEPT_LANGUAGE, language);
         }
-        let response = request.send().await.map_err(upstream)?;
+        let response = correlated(request).send().await.map_err(upstream)?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -48,7 +48,7 @@ impl Ckan {
         if let Some(language) = language {
             call = call.header(ACCEPT_LANGUAGE, language);
         }
-        let response = call.send().await.map_err(upstream)?;
+        let response = correlated(call).send().await.map_err(upstream)?;
         result_of(response).await?.ok_or_else(|| ApiError::Upstream("CKAN returned no result".into()))
     }
 
@@ -67,7 +67,7 @@ impl Ckan {
         if let Some(language) = language {
             call = call.header(ACCEPT_LANGUAGE, language);
         }
-        let response = call.send().await.map_err(upstream)?;
+        let response = correlated(call).send().await.map_err(upstream)?;
         Ok(result_of(response).await?.unwrap_or(Value::Null))
     }
 
@@ -78,7 +78,7 @@ impl Ckan {
         if let Some(language) = language {
             call = call.header(ACCEPT_LANGUAGE, language);
         }
-        let response = call.send().await.map_err(upstream)?;
+        let response = correlated(call).send().await.map_err(upstream)?;
         Ok(result_of(response).await?.unwrap_or(Value::Null))
     }
 
@@ -93,13 +93,21 @@ impl Ckan {
         if let Some(authorization) = authorization {
             call = call.header(AUTHORIZATION, authorization);
         }
-        let response = call.send().await.map_err(upstream)?;
+        let response = correlated(call).send().await.map_err(upstream)?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         let response = response.error_for_status().map_err(upstream)?;
         Ok(Some(response.text().await.map_err(upstream)?))
     }
+}
+
+/// The headers that tie a call to the request of the client that caused it: `X-Request-Id` and `traceparent`.
+fn correlated(mut call: RequestBuilder) -> RequestBuilder {
+    for (name, value) in crate::observability::outgoing_headers() {
+        call = call.header(name, value);
+    }
+    call
 }
 
 fn upstream(error: reqwest::Error) -> ApiError {
