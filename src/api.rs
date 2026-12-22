@@ -29,6 +29,7 @@ pub const MAX_SEARCH_BYTES: usize = 1024 * 1024;
 pub struct AppState {
     pub ckan: Ckan,
     pub config: Arc<Config>,
+    pub help_loader: crate::help_source::HelpLoader,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -115,7 +116,19 @@ pub async fn retrieve_dataset(
 
     let dataset_type = type_name(&package);
     let references = dataset::series_references(&package);
-    let help_texts = help::dataset_help_texts(&state.ckan, language, &dataset_type, !references.is_empty()).await;
+    let help_texts = match state.config.help_texts.dataset.as_deref() {
+        Some(source) => {
+            let ttl = state.config.help_texts.cache_ttl;
+            let mut texts = std::collections::BTreeMap::new();
+            for key in help::property_keys() {
+                if let Some(text) = state.help_loader.lookup(source, ttl, key, language).await {
+                    texts.insert(key.to_string(), text);
+                }
+            }
+            texts
+        }
+        None => help::dataset_help_texts(&state.ckan, language, &dataset_type, !references.is_empty()).await,
+    };
     if !help_texts.is_empty() {
         mapped.help_text = Some(help_texts);
     }
@@ -226,7 +239,7 @@ pub async fn search_datasets_in_ckan(
         .unwrap_or_default();
     let count = crate::lenient::integer(member(&result, "count")).unwrap_or(results.len() as i64);
     let mut facets = settings.map(&result);
-    settings.enrich(&state.ckan, language, &mut facets).await;
+    enrich_filters(state, language, &mut facets).await;
     merge_equal_labels(state, language, &request, &mut facets).await;
     Ok(DatasetsSearchResponse { count: Some(count), results, facets, beacon_error: None })
 }
@@ -245,7 +258,7 @@ async fn retrieve_filters(State(state): State<AppState>, headers: HeaderMap) -> 
 
     let result = state.ckan.package_search(language.as_deref(), &request).await?;
     let mut filters = settings.map(&result);
-    settings.enrich(&state.ckan, language.as_deref(), &mut filters).await;
+    enrich_filters(&state, language.as_deref(), &mut filters).await;
     merge_equal_labels(&state, language.as_deref(), &request, &mut filters).await;
     for filter in &mut filters {
         filter.group = Some(settings.group_of(filter.key.as_deref().unwrap_or_default()));
@@ -274,6 +287,20 @@ async fn retrieve_filter_values(
         vec![Filter { key: Some(key), r#type: Some("DROPDOWN".into()), values: Some(values), ..Default::default() }];
     merge_equal_labels(&state, language.as_deref(), &request, &mut filters).await;
     Ok(Json(filters.remove(0).values.unwrap_or_default()))
+}
+
+/// The help texts of the filters: from the YAML file when one is set, else from CKAN.
+async fn enrich_filters(state: &AppState, language: Option<&str>, filters: &mut [Filter]) {
+    let sources = &state.config.help_texts;
+    let Some(source) = sources.filters.as_deref() else {
+        return state.config.datasets.enrich(&state.ckan, language, filters).await;
+    };
+    for filter in filters.iter_mut() {
+        let Some(key) = filter.key.as_deref().filter(|key| !key.trim().is_empty()) else { continue };
+        if let Some(text) = state.help_loader.lookup(source, sources.cache_ttl, key, language).await {
+            filter.help_text = Some(text);
+        }
+    }
 }
 
 /// Offers the values of a filter that carry the same label as one value, counted over the search that was asked.

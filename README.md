@@ -65,6 +65,9 @@ Environment variables.
 | `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
 | `SEARCH_QUERY_FIELDS` | the weights below | the fields of the free text search and their weights (Solr `qf`): `field^weight` separated by spaces. `ckan` leaves them to CKAN. A value that is not a list of those is logged and the default is used |
 | `SEARCH_PHRASE_FIELDS` | twice the weights of the title, keywords, description and terms (below) | the fields a phrase is boosted in: `field^weight` separated by spaces. `none` turns the boost off |
+| `HELPTEXT_FILTERS_SOURCE` | not set: CKAN | a YAML file (path or URL) with the help texts of the filters, see below |
+| `HELPTEXT_DATASET_SOURCE` | not set: CKAN | a YAML file (path or URL) with the help texts of the properties of a dataset |
+| `HELPTEXT_CACHE_TTL_SECONDS` | `300` | how long a YAML file is used before it is read again |
 | `DATASETS_FILTERS` | `access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title` | the facets asked of CKAN |
 | `DATASETS_FILTER_GROUPS` | one group `DEFAULT` with those filters | JSON, see below |
 | `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
@@ -210,6 +213,20 @@ the same datasets are found.
 It is part of the query text (`((blood OR blood~1) (pressure OR pressure~2)) OR title:"blood pressure"^20 OR ...`)
 and not Solr's `pf`, because CKAN does not pass `pf` or `bq` on and Solr would build the phrase from the fuzzy forms.
 The whole is one group, because CKAN's `mm` is applied to the top-level clauses.
+
+### Help texts from a file
+
+By default the texts of the information icons come from the CKAN schema (text only). Set `HELPTEXT_FILTERS_SOURCE` and/or
+`HELPTEXT_DATASET_SOURCE` to a YAML file, a local path or an http(s) URL, and that endpoint takes them from the file
+instead, with links and per language, so that they can be edited without a release. The format and the files are those
+of the `catalogue-information-boxes` repository: per filter key (`access_rights`) or per property of the dataset in the
+API (`description`, `publishers`), a `text` per language and an optional `link` with `label` (per language, a text or
+a list) and `value` (a list of URLs). The language of the request picks the text (`nl-NL` is `nl`), else English; if
+labels and URLs are not the same number the shorter list is filled up with `More info` and `#`.
+
+A file is read again when it is older than `HELPTEXT_CACHE_TTL_SECONDS`. If reading fails the last good copy stays; with
+no copy the filters or properties have no help text (CKAN is not asked in that case). One entry that cannot be read is
+logged and left out, not the whole file.
 
 ### Checking the free-text search
 

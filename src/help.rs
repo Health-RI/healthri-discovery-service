@@ -93,6 +93,15 @@ const SERIES_FIELDS: &[(&str, &[&str])] = &[
     ("spatial_coverage", &["inSeries.spatial"]),
 ];
 
+/// Every property of the API a help text can be shown for, for a dataset and for the series it is in.
+pub fn property_keys() -> Vec<&'static str> {
+    let mut keys: Vec<&'static str> =
+        DATASET_FIELDS.iter().chain(SERIES_FIELDS).flat_map(|(_, properties)| properties.iter().copied()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
 fn normalize_space(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

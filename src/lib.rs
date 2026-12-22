@@ -12,6 +12,7 @@ pub mod dataset;
 pub mod error;
 pub mod filters;
 pub mod help;
+pub mod help_source;
 pub mod lenient;
 pub mod merge;
 pub mod model;
@@ -34,6 +35,6 @@ pub fn app(config: config::Config) -> Result<Router, Box<dyn std::error::Error>>
         .allow_methods([Method::POST, Method::OPTIONS, Method::GET])
         .allow_headers([header::ACCEPT, header::AUTHORIZATION, header::CONTENT_TYPE, "x-requested-with".parse()?]);
 
-    let state = api::AppState { ckan, config: Arc::new(config) };
+    let state = api::AppState { ckan, config: Arc::new(config), help_loader: help_source::HelpLoader::new()? };
     Ok(api::router(state).layer(cors).layer(TraceLayer::new_for_http()))
 }

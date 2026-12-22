@@ -40,6 +40,14 @@ async fn rig_without_phrases() -> Rig {
 }
 
 async fn rig_with(query_fields: Option<String>, phrase_fields: Option<String>) -> Rig {
+    rig_with_help(query_fields, phrase_fields, Default::default()).await
+}
+
+async fn rig_with_help(
+    query_fields: Option<String>,
+    phrase_fields: Option<String>,
+    help_texts: healthri_discovery_service::help_source::HelpTextSources,
+) -> Rig {
     let ckan = MockServer::start().await;
     let config = Config {
         ckan_url: ckan.uri(),
@@ -49,6 +57,7 @@ async fn rig_with(query_fields: Option<String>, phrase_fields: Option<String>) -
         ckan_timeout: std::time::Duration::from_secs(5),
         query_fields,
         phrase_fields,
+        help_texts,
         datasets: DatasetSettings::from_env(),
     };
     Rig { app: app(config).expect("the app builds"), ckan }
@@ -309,6 +318,90 @@ async fn help_texts_come_from_ckan_with_their_white_space_normalised() {
     assert_eq!(body["helpText"]["description"]["text"], "A free text.");
     assert_eq!(body["helpText"]["description"]["link"], json!({"label": [], "value": []}));
     assert_eq!(body["helpText"]["hasTopic"]["text"], "The topic.");
+}
+
+/// A YAML file of help texts in the temporary directory, for a test of its own.
+fn help_file(name: &str, content: &str) -> String {
+    let path = std::env::temp_dir().join(format!("{}-{name}.yaml", std::process::id()));
+    std::fs::write(&path, content).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+async fn rig_with_help_files(filters: Option<String>, dataset: Option<String>) -> Rig {
+    rig_with_help(
+        healthri_discovery_service::search::query_fields(None),
+        healthri_discovery_service::search::phrase_fields(None),
+        healthri_discovery_service::help_source::HelpTextSources {
+            filters,
+            dataset,
+            cache_ttl: std::time::Duration::from_secs(60),
+        },
+    )
+    .await
+}
+
+async fn no_call_to(ckan: &MockServer, action: &str) {
+    let requests = ckan.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| !r.url.path().ends_with(action)), "{action} was called");
+}
+
+#[tokio::test]
+async fn the_help_texts_of_a_dataset_can_come_from_a_yaml_file_with_links_in_the_language_asked() {
+    let file = help_file(
+        "dataset",
+        "description:\n  text: {en: \"The description.\", nl: \"De beschrijving.\"}\n  link:\n    label: {en: [\"More info\"], nl: [\"Meer info\"]}\n    value: [\"https://example.org/d\"]\nhasTopic:\n  text: {en: \"The topic.\"}\n",
+    );
+    let rig = rig_with_help_files(None, Some(file)).await;
+    show(&rig.ckan, "d1", package()).await;
+
+    let request =
+        Request::get("/api/v1/datasets/d1").header("accept-language", "nl-NL,nl;q=0.9").body(Body::empty()).unwrap();
+    let body = send(&rig.app, request).await.json();
+
+    assert_eq!(
+        body["helpText"]["description"],
+        json!({"text": "De beschrijving.", "link": {"label": ["Meer info"], "value": ["https://example.org/d"]}})
+    );
+    assert_eq!(body["helpText"]["hasTopic"], json!({"text": "The topic.", "link": {"label": [], "value": []}}));
+    assert!(body["helpText"].get("title").is_none(), "no text in the file, none shown");
+    no_call_to(&rig.ckan, "gdi_dataset_help_texts_show").await;
+}
+
+#[tokio::test]
+async fn the_help_texts_of_the_filters_can_come_from_a_yaml_file() {
+    let file = help_file("filters", "theme:\n  text: {en: \"Pick a theme.\"}\n");
+    let rig = rig_with_help_files(Some(file), None).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .respond_with(action_result(json!({"count": 3, "results": [], "search_facets": {
+            "theme": {"title": "Theme", "items": [{"name": "HEAL", "display_name": "Health", "count": 3}]},
+            "tags": {"title": "Tags", "items": []}}})))
+        .mount(&rig.ckan)
+        .await;
+
+    let body = get(&rig.app, "/api/v1/filters").await.json();
+
+    let filters = body.as_array().unwrap();
+    let find = |key: &str| filters.iter().find(|f| f["key"] == key).unwrap();
+    assert_eq!(find("theme")["helpText"], json!({"text": "Pick a theme.", "link": {"label": [], "value": []}}));
+    assert!(find("tags").get("helpText").is_none());
+    no_call_to(&rig.ckan, "gdi_filter_help_texts_show").await;
+}
+
+#[tokio::test]
+async fn a_help_text_file_that_cannot_be_read_leaves_the_filters_without_help_texts() {
+    let rig = rig_with_help_files(Some("/no/such/help.yaml".into()), None).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .respond_with(action_result(json!({"count": 0, "results": [], "search_facets": {
+            "theme": {"title": "Theme", "items": []}}})))
+        .mount(&rig.ckan)
+        .await;
+
+    let answer = get(&rig.app, "/api/v1/filters").await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(answer.json().as_array().unwrap().iter().all(|f| f.get("helpText").is_none()));
 }
 
 #[tokio::test]
