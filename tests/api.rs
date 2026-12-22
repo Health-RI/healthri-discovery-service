@@ -462,7 +462,7 @@ async fn a_search_asks_ckan_for_the_text_the_facets_the_sort_and_the_page() {
     search_mock(
         &rig.ckan,
         json!({
-            "q": "cancer~1 a\\:b",
+            "q": "(cancer OR cancer~1) a\\:b",
             "defType": "edismax",
             "fq": "theme:(\"HEAL\" OR \"EDUC\") AND number_of_records:[5 TO *]",
             "sort": "title_string asc, score desc",
@@ -498,7 +498,7 @@ async fn the_search_ckan_received(ckan: &MockServer) -> Value {
 async fn the_free_text_is_read_by_the_edismax_parser_so_the_fuzzy_operator_is_one() {
     // With CKAN's default parser, dismax, `~1` is a stray token `1` that most datasets contain.
     let rig = rig().await;
-    search_mock(&rig.ckan, json!({"q": "epidemiolgy~2", "defType": "edismax"})).await;
+    search_mock(&rig.ckan, json!({"q": "(epidemiolgy OR epidemiolgy~2)", "defType": "edismax"})).await;
 
     let answer = search(&rig.app, r#"{"query": "epidemiolgy"}"#).await;
 
@@ -508,7 +508,7 @@ async fn the_free_text_is_read_by_the_edismax_parser_so_the_fuzzy_operator_is_on
 #[tokio::test]
 async fn the_free_text_is_searched_in_the_weighted_fields_of_the_model_by_default() {
     let rig = rig().await;
-    search_mock(&rig.ckan, json!({"q": "cancer~1", "defType": "edismax"})).await;
+    search_mock(&rig.ckan, json!({"q": "(cancer OR cancer~1)", "defType": "edismax"})).await;
 
     let answer = search(&rig.app, r#"{"query": "cancer"}"#).await;
 
@@ -523,7 +523,7 @@ async fn the_free_text_is_searched_in_the_weighted_fields_of_the_model_by_defaul
 #[tokio::test]
 async fn the_fields_and_weights_of_the_free_text_can_be_set() {
     let rig = rig_with_query_fields(healthri_discovery_service::search::query_fields(Some("title^3 text"))).await;
-    search_mock(&rig.ckan, json!({"q": "cancer~1", "defType": "edismax", "qf": "title^3 text"})).await;
+    search_mock(&rig.ckan, json!({"q": "(cancer OR cancer~1)", "defType": "edismax", "qf": "title^3 text"})).await;
 
     let answer = search(&rig.app, r#"{"query": "cancer"}"#).await;
 
@@ -533,7 +533,7 @@ async fn the_fields_and_weights_of_the_free_text_can_be_set() {
 #[tokio::test]
 async fn ckan_can_be_left_to_choose_the_fields() {
     let rig = rig_with_query_fields(healthri_discovery_service::search::query_fields(Some("ckan"))).await;
-    search_mock(&rig.ckan, json!({"q": "cancer~1", "defType": "edismax"})).await;
+    search_mock(&rig.ckan, json!({"q": "(cancer OR cancer~1)", "defType": "edismax"})).await;
 
     let answer = search(&rig.app, r#"{"query": "cancer"}"#).await;
 

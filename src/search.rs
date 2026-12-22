@@ -96,32 +96,50 @@ pub fn query_fields(setting: Option<&str>) -> Option<String> {
     }
 }
 
-/// Appends Solr's fuzzy operator to each term so typos still match: a quarter of the length of the term in edits,
-/// at most two, over its real length (the escaping backslashes do not count). Numbers stay exact.
+/// Makes each term match as the word and as a typo of it: `cancer` becomes `(cancer OR cancer~1)`, a quarter of the
+/// length of the term in edits, at most two, over its real length (the escaping backslashes do not count).
+///
+/// The fuzzy half alone is not enough. Solr does not analyse a fuzzy term, it compares the raw text with the stored
+/// terms, and the stored terms are stemmed: `genomics~2` is three edits from the stem `genom` and finds nothing, though
+/// the plain word does. The plain word is therefore always part of the query. Numbers, short terms and what is
+/// inside a quoted phrase stay as they are.
 pub fn apply_fuzzy(query: &str) -> String {
     if query.trim().is_empty() {
         return query.to_string();
     }
     let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r');
-    let mut result = String::with_capacity(query.len() + 8);
+    let mut result = String::with_capacity(query.len() * 2 + 8);
     let mut term = String::new();
-    let flush = |term: &mut String, result: &mut String| {
-        if !term.is_empty() {
-            result.push_str(term);
-            result.push_str(&fuzzy_suffix(term));
-            term.clear();
-        }
-    };
+    let mut in_phrase = false;
     for character in query.chars() {
         if is_space(character) {
-            flush(&mut term, &mut result);
+            emit_term(&term, &mut in_phrase, &mut result);
+            term.clear();
             result.push(character);
         } else {
             term.push(character);
         }
     }
-    flush(&mut term, &mut result);
+    emit_term(&term, &mut in_phrase, &mut result);
     result
+}
+
+/// One term of the query, as it is sent: with its fuzzy alternative unless it is part of a quoted phrase.
+fn emit_term(term: &str, in_phrase: &mut bool, result: &mut String) {
+    if term.is_empty() {
+        return;
+    }
+    let quotes = term.matches('"').count();
+    let exact = *in_phrase || quotes > 0;
+    if quotes % 2 == 1 {
+        *in_phrase = !*in_phrase;
+    }
+    let suffix = if exact { String::new() } else { fuzzy_suffix(term) };
+    if suffix.is_empty() {
+        result.push_str(term);
+    } else {
+        result.push_str(&format!("({term} OR {term}{suffix})"));
+    }
 }
 
 fn fuzzy_suffix(term: &str) -> String {
@@ -462,13 +480,28 @@ mod tests {
     }
 
     #[test]
+    fn the_plain_word_stays_in_the_query_because_solr_does_not_stem_a_fuzzy_term() {
+        assert!(apply_fuzzy("genomics").starts_with("(genomics OR "));
+    }
+
+    #[test]
+    fn a_quoted_phrase_is_left_as_it_is() {
+        assert_eq!(apply_fuzzy("\"heart failure\""), "\"heart failure\"");
+        assert_eq!(
+            apply_fuzzy("cancer \"heart failure\" registry"),
+            "(cancer OR cancer~1) \"heart failure\" (registry OR registry~2)"
+        );
+        assert_eq!(apply_fuzzy("\"heart failure"), "\"heart failure", "an open phrase stays open to the end");
+        assert_eq!(apply_fuzzy("\"a\" cancer"), "\"a\" (cancer OR cancer~1)");
+    }
+
+    #[test]
     fn fuzzy_edits_follow_the_unescaped_length() {
-        assert_eq!(apply_fuzzy("cancer"), "cancer~1");
-        assert_eq!(apply_fuzzy("colorectal cancer"), "colorectal~2 cancer~1");
+        assert_eq!(apply_fuzzy("cancer"), "(cancer OR cancer~1)");
+        assert_eq!(apply_fuzzy("colorectal cancer"), "(colorectal OR colorectal~2) (cancer OR cancer~1)");
         assert_eq!(apply_fuzzy("rna 2024"), "rna 2024");
-        // `a\:b` is three characters long: no edit
         assert_eq!(apply_fuzzy("a\\:b"), "a\\:b");
-        assert_eq!(apply_fuzzy(" cancer  "), " cancer~1  ");
+        assert_eq!(apply_fuzzy(" cancer  "), " (cancer OR cancer~1)  ");
     }
 
     #[test]
