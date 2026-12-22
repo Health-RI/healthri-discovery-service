@@ -72,12 +72,35 @@ pub const CKAN_QUERY_FIELDS: &str = "ckan";
 /// separated by spaces. Not set or empty gives [`DEFAULT_QUERY_FIELDS`]; a list that is not one is logged and replaced
 /// by the default as well, so a typo in the setting cannot take the search down.
 pub fn query_fields(setting: Option<&str>) -> Option<String> {
-    let default = || Some(DEFAULT_QUERY_FIELDS.split_whitespace().collect::<Vec<_>>().join(" "));
+    field_list("SEARCH_QUERY_FIELDS", setting, DEFAULT_QUERY_FIELDS, CKAN_QUERY_FIELDS)
+}
+
+/// The fields a phrase of the free text is boosted in, with their weights, when `SEARCH_PHRASE_FIELDS` is not set.
+///
+/// A dataset whose title, keywords or description holds the words the user typed next to each other, in that order,
+/// ranks above one that has them far apart. Twice the weights of [`DEFAULT_QUERY_FIELDS`], for the properties whose
+/// values are phrases (a title, a keyword such as "blood pressure", a label such as "Myocardial infarction"). Not the
+/// theme or the publisher, whose values are one or two words, and not `text`, which holds everything.
+pub const DEFAULT_PHRASE_FIELDS: &str = "title^20 search_title_translated^20 search_health_condition_of_interest^20 \
+    search_tags_translated^16 search_has_topic^16 search_anatomical_location_covered^14 \
+    search_measurement_technique^14 notes^10 search_notes_translated^10";
+
+/// The value of `SEARCH_PHRASE_FIELDS` that turns the phrase boost off.
+pub const NO_PHRASE_FIELDS: &str = "none";
+
+/// The fields of the phrase boost: `None` is no boost. Not set or empty gives [`DEFAULT_PHRASE_FIELDS`]; a list that
+/// is not one is logged and replaced by the default.
+pub fn phrase_fields(setting: Option<&str>) -> Option<String> {
+    field_list("SEARCH_PHRASE_FIELDS", setting, DEFAULT_PHRASE_FIELDS, NO_PHRASE_FIELDS)
+}
+
+fn field_list(name: &str, setting: Option<&str>, default: &str, off: &str) -> Option<String> {
+    let default = || Some(default.split_whitespace().collect::<Vec<_>>().join(" "));
     let setting = match setting.map(str::trim) {
         None | Some("") => return default(),
         Some(setting) => setting,
     };
-    if setting.eq_ignore_ascii_case(CKAN_QUERY_FIELDS) {
+    if setting.eq_ignore_ascii_case(off) {
         return None;
     }
     let valid = setting.split_whitespace().all(|entry| {
@@ -92,9 +115,41 @@ pub fn query_fields(setting: Option<&str>) -> Option<String> {
     if valid {
         Some(setting.split_whitespace().collect::<Vec<_>>().join(" "))
     } else {
-        tracing::error!("SEARCH_QUERY_FIELDS is not a list of field or field^weight, the default is used: {setting}");
+        tracing::error!("{name} is not a list of field or field^weight, the default is used: {setting}");
         default()
     }
+}
+
+/// The most words of a query that are asked for as a phrase: a pasted paragraph is not a phrase anybody wrote.
+const MAX_PHRASE_WORDS: usize = 10;
+
+/// The query CKAN gets for the free text: every word as the word and as a typo of it ([`apply_fuzzy`]) and, when
+/// there are two or more words and `phrase_fields` is set, the words as a phrase in those fields.
+///
+/// The phrase is added to the query itself, not as Solr's `pf`: CKAN does not pass `pf` (or `bq`) on, and Solr would
+/// build the phrase from the query text, which here holds the fuzzy forms. The phrase clauses are alternatives
+/// (`OR`) of the words: a dataset that has the phrase in a field has the words in that field, so they match nothing
+/// more, they only add to the score of the dataset. The whole is one group: CKAN sends `mm`, which Solr applies to
+/// the clauses at the top of the query, and with the phrases as extra clauses it would ask for two of three.
+pub fn free_text_query(text: &str, phrase_fields: Option<&str>) -> String {
+    let words = apply_fuzzy(&escape(text));
+    let Some(fields) = phrase_fields else { return words };
+    let typed: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    if typed.len() < 2 || typed.len() > MAX_PHRASE_WORDS {
+        return words;
+    }
+    let phrase = typed.join(" ");
+    let clauses: Vec<String> = fields
+        .split_whitespace()
+        .map(|entry| match entry.split_once('^') {
+            Some((field, weight)) => format!("{field}:\"{phrase}\"^{weight}"),
+            None => format!("{entry}:\"{phrase}\""),
+        })
+        .collect();
+    if clauses.is_empty() {
+        return words;
+    }
+    format!("(({words}) OR {})", clauses.join(" OR "))
 }
 
 /// Makes each term match as the word and as a typo of it: `cancer` becomes `(cancer OR cancer~1)`, a quarter of the

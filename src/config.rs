@@ -9,6 +9,7 @@
 //! | `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated |
 //! | `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
 //! | `SEARCH_QUERY_FIELDS` | the weights of the model, see [`crate::search::DEFAULT_QUERY_FIELDS`] | fields and weights of the free text (`field^weight` separated by spaces); `ckan` leaves them to CKAN |
+//! | `SEARCH_PHRASE_FIELDS` | twice the weights of the title, keywords, description and the terms, see [`crate::search::DEFAULT_PHRASE_FIELDS`] | fields and weights of the phrase boost; `none` turns it off |
 //!
 //! The filters on offer are set with the `DATASETS_*` variables, see [`DatasetSettings`].
 
@@ -26,6 +27,8 @@ pub struct Config {
     pub ckan_timeout: Duration,
     /// The `qf` of the free text search; `None` leaves the fields and weights to CKAN.
     pub query_fields: Option<String>,
+    /// The fields a phrase of the free text is boosted in, with weights; `None` turns the boost off.
+    pub phrase_fields: Option<String>,
     pub datasets: DatasetSettings,
 }
 
@@ -53,6 +56,7 @@ impl Config {
                 variable("CKAN_TIMEOUT_SECONDS").and_then(|s| s.parse().ok()).unwrap_or(30),
             ),
             query_fields: crate::search::query_fields(variable("SEARCH_QUERY_FIELDS").as_deref()),
+            phrase_fields: crate::search::phrase_fields(variable("SEARCH_PHRASE_FIELDS").as_deref()),
             datasets: DatasetSettings::from_env(),
         }
     }

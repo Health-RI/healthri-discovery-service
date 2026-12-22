@@ -31,6 +31,15 @@ async fn rig() -> Rig {
 }
 
 async fn rig_with_query_fields(query_fields: Option<String>) -> Rig {
+    rig_with(query_fields, healthri_discovery_service::search::phrase_fields(None)).await
+}
+
+/// A rig that does not boost phrases: the text reaches CKAN as the words only.
+async fn rig_without_phrases() -> Rig {
+    rig_with(healthri_discovery_service::search::query_fields(None), None).await
+}
+
+async fn rig_with(query_fields: Option<String>, phrase_fields: Option<String>) -> Rig {
     let ckan = MockServer::start().await;
     let config = Config {
         ckan_url: ckan.uri(),
@@ -39,6 +48,7 @@ async fn rig_with_query_fields(query_fields: Option<String>) -> Rig {
         cors_origins: vec!["http://localhost:3000".to_string()],
         ckan_timeout: std::time::Duration::from_secs(5),
         query_fields,
+        phrase_fields,
         datasets: DatasetSettings::from_env(),
     };
     Rig { app: app(config).expect("the app builds"), ckan }
@@ -458,7 +468,7 @@ async fn search_mock(ckan: &MockServer, request: Value) {
 
 #[tokio::test]
 async fn a_search_asks_ckan_for_the_text_the_facets_the_sort_and_the_page() {
-    let rig = rig().await;
+    let rig = rig_without_phrases().await;
     search_mock(
         &rig.ckan,
         json!({
@@ -570,12 +580,73 @@ async fn a_search_without_text_does_not_name_a_parser() {
 async fn text_that_looks_like_solr_syntax_reaches_ckan_escaped_under_edismax() {
     // edismax reads operators, so what the user types must arrive with its syntax characters escaped. The double
     // quote stays: it is how a user asks for a phrase.
-    let rig = rig().await;
+    let rig = rig_without_phrases().await;
     search_mock(&rig.ckan, json!({"q": "\\(a\\) \\-b \"c\" x\\:y", "defType": "edismax"})).await;
 
     let answer = search(&rig.app, r#"{"query": "(a) -b \"c\" x:y"}"#).await;
 
     assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn two_words_or_more_are_also_asked_as_a_phrase_in_the_fields_that_hold_phrases() {
+    let rig = rig().await;
+    let phrases = healthri_discovery_service::search::phrase_fields(None).unwrap();
+    let clauses: Vec<String> = phrases
+        .split(' ')
+        .map(|entry| {
+            let (field, weight) = entry.split_once('^').unwrap();
+            format!("{field}:\"blood pressure\"^{weight}")
+        })
+        .collect();
+    let expected = format!("(((blood OR blood~1) (pressure OR pressure~2)) OR {})", clauses.join(" OR "));
+    search_mock(&rig.ckan, json!({"q": expected, "defType": "edismax"})).await;
+
+    let answer = search(&rig.app, r#"{"query": "blood pressure"}"#).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(expected.contains("title:\"blood pressure\"^20"));
+}
+
+#[tokio::test]
+async fn one_word_and_a_very_long_text_are_not_asked_as_a_phrase() {
+    let rig = rig().await;
+    let long = "one two three four five six seven eight nine ten eleven";
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .respond_with(action_result(search_result()))
+        .expect(2)
+        .mount(&rig.ckan)
+        .await;
+
+    search(&rig.app, r#"{"query": "cancer"}"#).await;
+    search(&rig.app, &json!({"query": long}).to_string()).await;
+
+    let requests = rig.ckan.received_requests().await.unwrap();
+    for request in requests.iter().filter(|r| r.url.path().ends_with("enhanced_package_search")) {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert!(!body["q"].as_str().unwrap().contains("title:"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn the_phrase_boost_can_be_set_or_turned_off() {
+    let rig = rig_with(
+        healthri_discovery_service::search::query_fields(None),
+        healthri_discovery_service::search::phrase_fields(Some("title^3")),
+    )
+    .await;
+    search_mock(&rig.ckan, json!({"q": "(((heart OR heart~1) (disease OR disease~1)) OR title:\"heart disease\"^3)"}))
+        .await;
+    assert_eq!(search(&rig.app, r#"{"query": "heart disease"}"#).await.status, StatusCode::OK);
+
+    let off = rig_with(
+        healthri_discovery_service::search::query_fields(None),
+        healthri_discovery_service::search::phrase_fields(Some("none")),
+    )
+    .await;
+    search_mock(&off.ckan, json!({"q": "(heart OR heart~1) (disease OR disease~1)"})).await;
+    assert_eq!(search(&off.app, r#"{"query": "heart disease"}"#).await.status, StatusCode::OK);
 }
 
 #[tokio::test]

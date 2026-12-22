@@ -64,6 +64,7 @@ Environment variables.
 | `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated |
 | `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
 | `SEARCH_QUERY_FIELDS` | the weights below | the fields of the free text search and their weights (Solr `qf`): `field^weight` separated by spaces. `ckan` leaves them to CKAN. A value that is not a list of those is logged and the default is used |
+| `SEARCH_PHRASE_FIELDS` | twice the weights of the title, keywords, description and terms (below) | the fields a phrase is boosted in: `field^weight` separated by spaces. `none` turns the boost off |
 | `DATASETS_FILTERS` | `access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title` | the facets asked of CKAN |
 | `DATASETS_FILTER_GROUPS` | one group `DEFAULT` with those filters | JSON, see below |
 | `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
@@ -195,6 +196,18 @@ and CKAN that drops them). The search differs from the Java service on purpose i
 Solr's `edismax` parser (the Java service sends `cancer~1` to CKAN's default `dismax`, where the suffix is a stray token
 `1` and nonsense matches most of the catalogue), results are ranked by relevance, and a dataset without an identifier is
 found like any other (the Java service hides it).
+
+### Phrase boost
+
+A search for two or more words (up to ten) also asks for them as a phrase, next to each other and in that order, in the
+fields whose values are phrases: title 20, health condition of interest 20, keywords 16, domain of the data 16,
+anatomical location 14, measurement technique 14, description 10 (`SEARCH_PHRASE_FIELDS`). A dataset that has "blood
+pressure" in its title then ranks above one that has the two words in different places. It changes the order only:
+the same datasets are found.
+
+It is part of the query text (`((blood OR blood~1) (pressure OR pressure~2)) OR title:"blood pressure"^20 OR ...`)
+and not Solr's `pf`, because CKAN does not pass `pf` or `bq` on and Solr would build the phrase from the fuzzy forms.
+The whole is one group, because CKAN's `mm` is applied to the top-level clauses.
 
 ### Checking the free-text search
 
