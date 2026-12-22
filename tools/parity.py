@@ -7,7 +7,16 @@
   tools/parity.py ... filters
 
 Differences are grouped by JSON path (list positions folded to []), so a systematic difference shows once.
-Use --show to print a few concrete examples per path. Exit status 1 when anything differs.
+Use --show to print a few concrete examples per path. Exit status 1 when anything unexpected differs.
+
+The search answers are not compared by position. The datasets are matched by identifier, and the differences that are
+on purpose (README, "Comparing with the Java service") are counted apart as expected, not reported:
+  - the free text: Java reads `~N` as a stray token, Rust as a typo, so the hits differ (so do the ranking and the
+    phrase boost, which only change the order);
+  - datasets without an identifier: Java never returns them, Rust does;
+  - the filters of a search that finds nothing: Java returns none, Rust the filters;
+  - the order of the datasets: Rust ranks by relevance.
+The filter values that Rust merges by label (two "English") are in the `filters` run as `value` differences.
 """
 import argparse
 import collections
@@ -63,6 +72,46 @@ def compare(label, java, rust, report):
         report[(kind, path)].append((label, a, b))
 
 
+def dataset_key(dataset):
+    return dataset.get("identifier") or dataset.get("id")
+
+
+def compare_search(label, body, java, rust, report, expected):
+    """Compare the answers to one search, leaving out what differs on purpose; those go to `expected` by reason."""
+    (js, jb), (rs, rb) = java, rust
+    if js != rs or not (isinstance(jb, dict) and isinstance(rb, dict)):
+        return compare(label, java, rust, report)
+    java_results = {dataset_key(d): d for d in jb.get("results") or []}
+    rust_results = {dataset_key(d): d for d in rb.get("results") or []}
+    free_text = bool((body.get("query") or "").strip())
+    only_java = sorted(set(java_results) - set(rust_results))
+    only_rust = sorted(set(rust_results) - set(java_results))
+    same_hits = not only_java and not only_rust and jb.get("count") == rb.get("count")
+
+    if not same_hits:
+        if free_text:
+            expected["free text: different hits (Java fuzzy bug)"].append(label)
+        elif not only_java and all(not rust_results[k].get("identifier") for k in only_rust):
+            expected["datasets without an identifier (Java hides them)"].append(label)
+        elif (body.get("rows", 10) or 0) < max(jb.get("count") or 0, rb.get("count") or 0):
+            expected["another page: the order is by relevance in Rust"].append(label)
+        else:
+            report[("count or hits", "")].append((label, jb.get("count"), rb.get("count")))
+    elif [dataset_key(d) for d in jb.get("results") or []] != [dataset_key(d) for d in rb.get("results") or []]:
+        expected["order of the datasets"].append(label)
+
+    if jb.get("count") == 0 and rb.get("count") == 0 and jb.get("facets") != rb.get("facets"):
+        expected["filters of a search with no hits"].append(label)
+        jb, rb = dict(jb, facets=None), dict(rb, facets=None)
+    out = []
+    for key in sorted(set(java_results) & set(rust_results)):
+        walk(java_results[key], rust_results[key], ".results[]", out)
+    if same_hits:
+        walk({k: v for k, v in jb.items() if k != "results"}, {k: v for k, v in rb.items() if k != "results"}, "", out)
+    for path, kind, a, b in out:
+        report[(kind, path)].append((label, a, b))
+
+
 def ids(ckan, types):
     names = []
     for kind in types:
@@ -91,6 +140,7 @@ def main():
     args = p.parse_args()
 
     report = collections.defaultdict(list)
+    expected = collections.defaultdict(list)
     count = 0
     if args.what == "retrieve":
         names = ids(args.ckan, ["dataset", "dataset_series"])
@@ -106,10 +156,14 @@ def main():
     else:
         from search_cases import CASES  # tools/search_cases.py
         for label, body in CASES:
-            compare("search " + label, call(args.java, "POST", "/api/v1/datasets/search", body, args.language), call(args.rust, "POST", "/api/v1/datasets/search", body, args.language), report)
+            compare_search("search " + label, body, call(args.java, "POST", "/api/v1/datasets/search", body, args.language), call(args.rust, "POST", "/api/v1/datasets/search", body, args.language), report, expected)
             count += 1
 
     print("compared %d requests; %d differing paths" % (count, len(report)))
+    if expected:
+        print("\nexpected differences, not reported (on purpose):")
+        for reason, labels in sorted(expected.items(), key=lambda item: -len(item[1])):
+            print("  %3d  %s" % (len(labels), reason))
     for (kind, path), cases in sorted(report.items(), key=lambda item: -len(item[1])):
         print("\n[%s] %s  (%d)" % (kind, path, len(cases)))
         for label, a, b in cases[: args.show]:

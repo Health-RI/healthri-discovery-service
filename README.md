@@ -195,7 +195,9 @@ on the v2.1 fields `alternate_identifier`, `provenance` and `was_generated_by[].
 and CKAN that drops them). The search differs from the Java service on purpose in three places: the free text is read by
 Solr's `edismax` parser (the Java service sends `cancer~1` to CKAN's default `dismax`, where the suffix is a stray token
 `1` and nonsense matches most of the catalogue), results are ranked by relevance, and a dataset without an identifier is
-found like any other (the Java service hides it).
+found like any other (the Java service hides it). The filters of a search that finds nothing are also kept (the Java
+service returns none). `tools/parity.py search` matches the datasets by identifier, not by position, and counts these
+differences apart as "expected"; only another difference is reported and sets the exit status.
 
 ### Phrase boost
 
