@@ -79,11 +79,12 @@ pub fn query_fields(setting: Option<&str>) -> Option<String> {
 ///
 /// A dataset whose title, keywords or description holds the words the user typed next to each other, in that order,
 /// ranks above one that has them far apart. Twice the weights of [`DEFAULT_QUERY_FIELDS`], for the properties whose
-/// values are phrases (a title, a keyword such as "blood pressure", a label such as "Myocardial infarction"). Not the
-/// theme or the publisher, whose values are one or two words, and not `text`, which holds everything.
+/// values are phrases (a title, a keyword such as "blood pressure", a label such as "Myocardial infarction", the name
+/// of a publisher such as "Erasmus MC"). Not the theme, whose values are IRIs of a short list, and not `text`, which
+/// holds everything. The other agents (creator, contact point) join when they have a `search_` field of their own.
 pub const DEFAULT_PHRASE_FIELDS: &str = "title^20 search_title_translated^20 search_health_condition_of_interest^20 \
     search_tags_translated^16 search_has_topic^16 search_anatomical_location_covered^14 \
-    search_measurement_technique^14 notes^10 search_notes_translated^10";
+    search_measurement_technique^14 notes^10 search_notes_translated^10 search_publisher^4";
 
 /// The value of `SEARCH_PHRASE_FIELDS` that turns the phrase boost off.
 pub const NO_PHRASE_FIELDS: &str = "none";

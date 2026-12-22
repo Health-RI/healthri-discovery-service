@@ -201,7 +201,7 @@ found like any other (the Java service hides it).
 
 A search for two or more words (up to ten) also asks for them as a phrase, next to each other and in that order, in the
 fields whose values are phrases: title 20, health condition of interest 20, keywords 16, domain of the data 16,
-anatomical location 14, measurement technique 14, description 10 (`SEARCH_PHRASE_FIELDS`). A dataset that has "blood
+anatomical location 14, measurement technique 14, description 10, publisher 4 (`SEARCH_PHRASE_FIELDS`). A dataset that has "blood
 pressure" in its title then ranks above one that has the two words in different places. It changes the order only:
 the same datasets are found.
 
