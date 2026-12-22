@@ -296,7 +296,7 @@ impl DatasetSettings {
             Ok(Value::Object(map)) => map,
             Ok(_) => return,
             Err(error) => {
-                tracing::warn!("Could not retrieve CKAN filter help texts: {error}");
+                crate::observability::degraded("filter help texts", &error);
                 return;
             }
         };

@@ -159,7 +159,7 @@ async fn resolve_series(state: &AppState, reference: &str, language: Option<&str
         Ok(Some(package)) => dataset::dataset_series(&package),
         Ok(None) => dataset::fallback_series(reference),
         Err(error) => {
-            tracing::warn!("Could not retrieve the series {reference}: {error}");
+            crate::observability::degraded("series", &error);
             dataset::fallback_series(reference)
         }
     }

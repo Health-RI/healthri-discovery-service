@@ -118,7 +118,7 @@ impl HelpLoader {
                 entries
             }
             Err(error) => {
-                tracing::warn!("Could not read the help text source {location}: {error}");
+                crate::observability::degraded("help text source", &error);
                 // The last good copy stays; the failure is not retried before the cache time is over
                 let previous = cache.get(location).filter(|cached| cached.ok).map(|cached| cached.entries.clone());
                 let entries = previous.clone().unwrap_or_default();
@@ -160,7 +160,7 @@ fn parse(content: &str) -> Result<HashMap<String, Entry>, String> {
             Ok(entry) => {
                 entries.insert(key, entry);
             }
-            Err(error) => tracing::warn!("The help text of {key} is not readable and is left out: {error}"),
+            Err(error) => crate::observability::degraded("help text", &error),
         }
     }
     Ok(entries)

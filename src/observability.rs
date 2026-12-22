@@ -4,7 +4,7 @@
 //!
 //! The access log line (target `access_log`, event `http.request`) has: `request_id`, `trace_id`, `method`, `route` (the
 //! matched route, never the path or the query), `status`, `latency_ms`, `client_ip`, `user_agent`, `origin`,
-//! `accept_language`, `has_authorization` (a boolean, the header itself is never read into a log), `bytes`, the `error` of a failed request (cut at 200 characters, credentials in URLs left out) and, for a
+//! `accept_language`, `has_authorization` (a boolean, the header itself is never read into a log), `bytes`, `ckan_calls` and `ckan_ms` (the calls to CKAN of the request and their time added up), the `error` of a failed request (cut at 200 characters, credentials in URLs left out) and, for a
 //! search, `query_len` and `query_hash` of the free text (never the text). A 4xx is logged at WARN, a 5xx at ERROR.
 //!
 //! Client addresses are personal data: they are shortened before they reach a log line or a span
@@ -144,11 +144,45 @@ impl Observability {
     }
 }
 
+/// What the calls to CKAN of one request cost: how many, and the time of them added up (the calls of a request can
+/// run at the same time, so this can be more than the request took).
+#[derive(Debug, Default)]
+pub struct CkanCalls {
+    calls: std::sync::atomic::AtomicU64,
+    micros: std::sync::atomic::AtomicU64,
+}
+
 /// The correlation of a request, sent on to CKAN.
 #[derive(Debug, Clone)]
 pub struct RequestContext {
     pub request_id: String,
     pub traceparent: String,
+    pub ckan: std::sync::Arc<CkanCalls>,
+}
+
+/// Counts a call to CKAN for the request that is being handled, if there is one.
+pub fn record_ckan_call(took: std::time::Duration) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _ = CONTEXT.try_with(|context| {
+        context.ckan.calls.fetch_add(1, Relaxed);
+        context.ckan.micros.fetch_add(took.as_micros() as u64, Relaxed);
+    });
+}
+
+/// The id of the request that is being handled, for a log line that is not the access log.
+pub fn current_request_id() -> Option<String> {
+    CONTEXT.try_with(|context| context.request_id.clone()).ok()
+}
+
+/// A request that is answered, but with less than it should have: something it asked for could not be had. One line
+/// with the request id, so that it can be found from the access log.
+pub fn degraded(what: &str, error: &dyn std::fmt::Display) {
+    tracing::warn!(
+        event = "degraded",
+        request_id = current_request_id().as_deref(),
+        what,
+        error = ErrorLog::of(&error.to_string()).0
+    );
 }
 
 tokio::task_local! {
@@ -303,7 +337,8 @@ pub async fn access_log(State(settings): State<Observability>, request: Request,
     }
     let traceparent = outgoing_traceparent(&span, settings.otel, incoming.as_ref());
     let trace_id = traceparent.split('-').nth(1).map(String::from);
-    let context = RequestContext { request_id: id.clone(), traceparent };
+    let ckan_calls = std::sync::Arc::new(CkanCalls::default());
+    let context = RequestContext { request_id: id.clone(), traceparent, ckan: ckan_calls.clone() };
 
     let mut response = {
         use tracing::Instrument;
@@ -328,6 +363,12 @@ pub async fn access_log(State(settings): State<Observability>, request: Request,
     if status >= 500 {
         span.record("otel.status_code", "ERROR");
     }
+    let (ckan_n, ckan_micros) = {
+        use std::sync::atomic::Ordering::Relaxed;
+        (ckan_calls.calls.load(Relaxed), ckan_calls.micros.load(Relaxed))
+    };
+    let ckan_calls = (ckan_n > 0).then_some(ckan_n);
+    let ckan_ms = (ckan_n > 0).then(|| (ckan_micros as f64 / 1000.0 * 10.0).round() / 10.0);
     let query_len = search.as_ref().map(|search| search.query_len as u64);
     let query_hash = search.as_ref().map(|search| search.query_hash.as_str());
     macro_rules! line {
@@ -347,6 +388,8 @@ pub async fn access_log(State(settings): State<Observability>, request: Request,
                 accept_language = accept_language.as_deref(),
                 has_authorization,
                 bytes,
+                ckan_calls,
+                ckan_ms,
                 query_len,
                 query_hash,
                 error = error.as_deref(),

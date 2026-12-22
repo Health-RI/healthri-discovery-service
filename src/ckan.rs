@@ -35,7 +35,7 @@ impl Ckan {
         if let Some(language) = language {
             request = request.header(ACCEPT_LANGUAGE, language);
         }
-        let response = correlated(request).send().await.map_err(upstream)?;
+        let response = timed_send(request).await.map_err(upstream)?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -48,7 +48,7 @@ impl Ckan {
         if let Some(language) = language {
             call = call.header(ACCEPT_LANGUAGE, language);
         }
-        let response = correlated(call).send().await.map_err(upstream)?;
+        let response = timed_send(call).await.map_err(upstream)?;
         result_of(response).await?.ok_or_else(|| ApiError::Upstream("CKAN returned no result".into()))
     }
 
@@ -67,7 +67,7 @@ impl Ckan {
         if let Some(language) = language {
             call = call.header(ACCEPT_LANGUAGE, language);
         }
-        let response = correlated(call).send().await.map_err(upstream)?;
+        let response = timed_send(call).await.map_err(upstream)?;
         Ok(result_of(response).await?.unwrap_or(Value::Null))
     }
 
@@ -78,7 +78,7 @@ impl Ckan {
         if let Some(language) = language {
             call = call.header(ACCEPT_LANGUAGE, language);
         }
-        let response = correlated(call).send().await.map_err(upstream)?;
+        let response = timed_send(call).await.map_err(upstream)?;
         Ok(result_of(response).await?.unwrap_or(Value::Null))
     }
 
@@ -93,7 +93,7 @@ impl Ckan {
         if let Some(authorization) = authorization {
             call = call.header(AUTHORIZATION, authorization);
         }
-        let response = correlated(call).send().await.map_err(upstream)?;
+        let response = timed_send(call).await.map_err(upstream)?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -108,6 +108,14 @@ fn correlated(mut call: RequestBuilder) -> RequestBuilder {
         call = call.header(name, value);
     }
     call
+}
+
+/// Sends a call to CKAN with the headers of the request, and counts it for the access log.
+async fn timed_send(call: RequestBuilder) -> Result<Response, reqwest::Error> {
+    let started = std::time::Instant::now();
+    let answer = correlated(call).send().await;
+    crate::observability::record_ckan_call(started.elapsed());
+    answer
 }
 
 fn upstream(error: reqwest::Error) -> ApiError {

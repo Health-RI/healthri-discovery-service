@@ -157,7 +157,7 @@ pub async fn exact_counts(
         let count = match answer {
             Ok(result) => integer(member(&result, "count")),
             Err(error) => {
-                tracing::warn!("Could not count the merged filter value: {error}");
+                crate::observability::degraded("merged filter count", &error);
                 None
             }
         };

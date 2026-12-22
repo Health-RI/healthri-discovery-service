@@ -1357,6 +1357,51 @@ mod access_log {
     }
 
     #[tokio::test]
+    async fn the_line_tells_how_many_calls_to_ckan_the_request_made() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        search_answer(&rig.ckan).await;
+
+        get(&rig.app, "/health").await;
+        search(&rig.app, "{}").await;
+
+        let lines = logged.requests();
+        assert!(lines[0].get("ckan_calls").is_none() && lines[0].get("ckan_ms").is_none());
+        assert!(lines[1]["ckan_calls"].as_u64().unwrap() >= 1);
+        assert!(lines[1]["ckan_ms"].as_f64().unwrap() >= 0.0);
+    }
+
+    #[tokio::test]
+    async fn an_answer_with_less_than_it_should_have_is_one_line_with_the_request_id() {
+        let (logged, _guard) = capture();
+        let rig = observed(Observability::default()).await;
+        search_answer(&rig.ckan).await;
+        Mock::given(method("GET"))
+            .and(path(format!("{ACTION}gdi_filter_help_texts_show")))
+            .respond_with(ResponseTemplate::new(500).set_body_json(json!({"success": false})))
+            .mount(&rig.ckan)
+            .await;
+
+        let answer = send(
+            &rig.app,
+            Request::get("/api/v1/filters").header("x-request-id", "req-deg").body(Body::empty()).unwrap(),
+        )
+        .await;
+
+        assert_eq!(answer.status, StatusCode::OK);
+        let degraded: Vec<Value> = logged
+            .text()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["event"] == "degraded")
+            .collect();
+        assert_eq!(degraded.len(), 1, "{}", logged.text());
+        assert_eq!(degraded[0]["request_id"], "req-deg");
+        assert_eq!(degraded[0]["what"], "filter help texts");
+        assert_eq!(degraded[0]["level"], "WARN");
+    }
+
+    #[tokio::test]
     async fn the_credentials_of_a_url_in_an_error_are_not_logged() {
         let (logged, _guard) = capture();
         let ckan = "http://user:s3cr3t@127.0.0.1:9";

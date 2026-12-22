@@ -121,7 +121,7 @@ async fn help_texts_of(
     let answer = match ckan.dataset_help_texts(language, dataset_type, &keys).await {
         Ok(answer) => answer,
         Err(error) => {
-            tracing::warn!("Could not retrieve the CKAN help texts of {dataset_type}: {error}");
+            crate::observability::degraded("dataset help texts", &error);
             return BTreeMap::new();
         }
     };
