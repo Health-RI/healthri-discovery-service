@@ -17,6 +17,7 @@ use crate::dataset;
 use crate::error::ApiError;
 use crate::help;
 use crate::lenient::{get as member, text};
+use crate::merge;
 use crate::model::{DatasetSearchQuery, DatasetsSearchResponse, Filter, RetrievedDataset, ValueLabel};
 use crate::search;
 
@@ -216,8 +217,9 @@ pub async fn search_datasets_in_ckan(
         request.insert("ext_temporal_max".into(), json!(max));
     }
     settings.apply_stats(&mut request);
+    let request = Value::Object(request);
 
-    let result = state.ckan.package_search(language, &Value::Object(request)).await?;
+    let result = state.ckan.package_search(language, &request).await?;
     let results: Vec<_> = member(&result, "results")
         .and_then(Value::as_array)
         .map(|packages| packages.iter().map(dataset::searched_dataset).collect())
@@ -225,6 +227,7 @@ pub async fn search_datasets_in_ckan(
     let count = crate::lenient::integer(member(&result, "count")).unwrap_or(results.len() as i64);
     let mut facets = settings.map(&result);
     settings.enrich(&state.ckan, language, &mut facets).await;
+    merge_equal_labels(state, language, &request, &mut facets).await;
     Ok(DatasetsSearchResponse { count: Some(count), results, facets, beacon_error: None })
 }
 
@@ -238,10 +241,12 @@ async fn retrieve_filters(State(state): State<AppState>, headers: HeaderMap) -> 
     request.insert("facet.limit".into(), json!(-1));
     request.insert("facet.field".into(), json!(settings.selected_facet_field()));
     settings.apply_stats(&mut request);
+    let request = Value::Object(request);
 
-    let result = state.ckan.package_search(language.as_deref(), &Value::Object(request)).await?;
+    let result = state.ckan.package_search(language.as_deref(), &request).await?;
     let mut filters = settings.map(&result);
     settings.enrich(&state.ckan, language.as_deref(), &mut filters).await;
+    merge_equal_labels(&state, language.as_deref(), &request, &mut filters).await;
     for filter in &mut filters {
         filter.group = Some(settings.group_of(filter.key.as_deref().unwrap_or_default()));
     }
@@ -265,7 +270,18 @@ async fn retrieve_filter_values(
         .and_then(|facets| member(facets, &key))
         .map(crate::filters::items_of)
         .unwrap_or_default();
-    Ok(Json(values))
+    let mut filters =
+        vec![Filter { key: Some(key), r#type: Some("DROPDOWN".into()), values: Some(values), ..Default::default() }];
+    merge_equal_labels(&state, language.as_deref(), &request, &mut filters).await;
+    Ok(Json(filters.remove(0).values.unwrap_or_default()))
+}
+
+/// Offers the values of a filter that carry the same label as one value, counted over the search that was asked.
+async fn merge_equal_labels(state: &AppState, language: Option<&str>, request: &Value, filters: &mut [Filter]) {
+    let merged = merge::merge_equal_labels(filters);
+    if let Some(request) = request.as_object() {
+        merge::exact_counts(&state.ckan, language, request, filters, &merged).await;
+    }
 }
 
 /// `GET /health`: the service is up. It does not ask CKAN, so that a slow CKAN does not get the service restarted.

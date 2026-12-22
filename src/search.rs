@@ -9,6 +9,7 @@
 use chrono::{DateTime, Duration, NaiveDate};
 
 use crate::error::ApiError;
+use crate::merge;
 use crate::model::{DatasetSearchQuery, DatasetSearchQueryFacet};
 
 const RESERVED_CHARACTERS: &str = "+-&|!(){}[]^~*?:\\/;";
@@ -227,7 +228,15 @@ fn clause(key: &str, facets: &[&DatasetSearchQueryFacet], operator: &str) -> Opt
         .filter(|facet| !matches!(facet.r#type.as_deref(), Some(DATETIME) | Some(NUMBER)))
         .filter_map(|facet| facet.value.as_deref())
         .filter(|value| !value.trim().is_empty())
-        .map(|value| format!("\"{value}\""))
+        .map(|value| {
+            // a value merged by `merge` is any of its IRIs
+            match merge::values_of(value.trim()).as_slice() {
+                [_] => format!("\"{value}\""),
+                several => {
+                    format!("({})", several.iter().map(|iri| format!("\"{iri}\"")).collect::<Vec<_>>().join(" OR "))
+                }
+            }
+        })
         .collect();
     if values.is_empty() {
         None

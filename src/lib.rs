@@ -13,6 +13,7 @@ pub mod error;
 pub mod filters;
 pub mod help;
 pub mod lenient;
+pub mod merge;
 pub mod model;
 pub mod search;
 

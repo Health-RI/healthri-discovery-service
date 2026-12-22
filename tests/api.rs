@@ -758,6 +758,116 @@ async fn the_values_of_a_filter_are_the_items_of_its_facet() {
     assert_eq!(none, json!([]));
 }
 
+// ---- values with one label ----
+
+const LOC_ENGLISH: &str = "http://id.loc.gov/vocabulary/iso639-1/en";
+const EU_ENGLISH: &str = "http://publications.europa.eu/resource/authority/language/ENG";
+const EU_DUTCH: &str = "http://publications.europa.eu/resource/authority/language/NLD";
+
+fn two_englishes() -> Value {
+    json!({"count": 820, "results": [], "search_facets": {"language": {"title": "Language", "items": [
+        {"name": LOC_ENGLISH, "display_name": "English", "count": 762},
+        {"name": EU_ENGLISH, "display_name": "English", "count": 33},
+        {"name": EU_DUTCH, "display_name": "Dutch", "count": 25}]},
+        "theme": {"items": [{"name": "http://example.org/t", "display_name": "English", "count": 2}]}}})
+}
+
+/// The search of the filters and the datasets: it asks for facets. The count of a merged value does not.
+struct AsksForFacets;
+
+impl wiremock::Match for AsksForFacets {
+    fn matches(&self, request: &wiremock::Request) -> bool {
+        serde_json::from_slice::<Value>(&request.body).is_ok_and(|body| body.get("facet.field").is_some())
+    }
+}
+
+async fn merged_values_mocks(ckan: &MockServer, count: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .and(AsksForFacets)
+        .respond_with(action_result(two_englishes()))
+        .mount(ckan)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{ACTION}enhanced_package_search")))
+        .and(body_partial_json(json!({
+            "rows": 0,
+            "fq": format!("language:(\"{LOC_ENGLISH}\" OR \"{EU_ENGLISH}\")"),
+        })))
+        .respond_with(count)
+        .mount(ckan)
+        .await;
+}
+
+fn language_values(answer: &Answer) -> Vec<Value> {
+    let body = answer.json();
+    let facets = body.get("facets").unwrap_or(&body);
+    let language = facets.as_array().unwrap().iter().find(|f| f["key"] == "language").unwrap();
+    language["values"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn values_of_one_filter_with_one_label_are_one_value_counted_over_the_datasets() {
+    let rig = rig().await;
+    // 12 datasets have both of the English IRIs, so the datasets are fewer than the sum of 795
+    merged_values_mocks(&rig.ckan, action_result(json!({"count": 783, "results": [], "search_facets": {}}))).await;
+
+    let values = language_values(&get(&rig.app, "/api/v1/filters").await);
+
+    assert_eq!(
+        values,
+        vec![
+            json!({"value": format!("{LOC_ENGLISH} {EU_ENGLISH}"), "label": "English", "count": 783}),
+            json!({"value": EU_DUTCH, "label": "Dutch", "count": 25}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_same_label_in_another_filter_is_not_merged() {
+    let rig = rig().await;
+    merged_values_mocks(&rig.ckan, action_result(json!({"count": 783, "results": [], "search_facets": {}}))).await;
+
+    let body = get(&rig.app, "/api/v1/filters").await.json();
+    let theme = body.as_array().unwrap().iter().find(|f| f["key"] == "theme").unwrap();
+
+    assert_eq!(theme["values"], json!([{"value": "http://example.org/t", "label": "English", "count": 2}]));
+}
+
+#[tokio::test]
+async fn when_the_count_fails_a_merged_value_keeps_the_sum_of_its_parts() {
+    let rig = rig().await;
+    merged_values_mocks(&rig.ckan, ResponseTemplate::new(500)).await;
+
+    let values = language_values(&get(&rig.app, "/api/v1/filters").await);
+
+    assert_eq!(values[0]["count"], 795);
+}
+
+#[tokio::test]
+async fn the_values_of_a_filter_merge_too() {
+    let rig = rig().await;
+    merged_values_mocks(&rig.ckan, action_result(json!({"count": 783, "results": [], "search_facets": {}}))).await;
+
+    let values = get(&rig.app, "/api/v1/filters/language/values").await.json();
+
+    assert_eq!(values[0], json!({"value": format!("{LOC_ENGLISH} {EU_ENGLISH}"), "label": "English", "count": 783}));
+}
+
+#[tokio::test]
+async fn a_merged_value_selects_the_datasets_with_any_of_its_iris() {
+    let rig = rig().await;
+    let alternatives = format!("(\"{LOC_ENGLISH}\" OR \"{EU_ENGLISH}\")");
+    search_mock(&rig.ckan, json!({"fq": format!("language:({alternatives} AND \"{EU_DUTCH}\")")})).await;
+
+    let body = json!({"operator": "AND", "facets": [
+        {"source": "ckan", "type": "DROPDOWN", "key": "language", "value": format!("{LOC_ENGLISH} {EU_ENGLISH}"), "operator": "="},
+        {"source": "ckan", "type": "DROPDOWN", "key": "language", "value": EU_DUTCH, "operator": "="}]});
+    let answer = search(&rig.app, &body.to_string()).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
 // ---- around the API ----
 
 #[tokio::test]

@@ -115,6 +115,20 @@ CKAN must offer `enhanced_package_show`, `enhanced_package_search`, `gdi_dataset
 `gdi_filter_help_texts_show` (ckanext-gdi-userportal). Without the help-text actions the service still works; it logs
 a warning and leaves the help texts out.
 
+### Filter values with one label
+
+Sources name one thing with the IRIs of different vocabularies: the English of the Library of Congress and of the EU
+authority list are two values of the `language` facet, both labelled "English". The service offers the values of a
+filter that carry the same label as one value (in `/filters`, `/filters/{key}/values` and the filters of a search).
+
+- The `value` of the merged entry holds all the IRIs, separated by a space; a client sends it back unchanged, and the
+  search reads it as any of the IRIs (`language:("a" OR "b")`).
+- The count is the number of datasets that have any of the IRIs, within the search that was asked: one extra count
+  request to CKAN per merged value. If it fails, the entry keeps the sum of its parts.
+- It is done per filter, never across filters. Only values that are IRIs and have a label of their own merge; a value
+  without a label (CKAN shows the IRI) or a keyword that is its own label stays as it is. The labels come from CKAN
+  in the language of the request.
+
 ## Run
 
 ```sh
