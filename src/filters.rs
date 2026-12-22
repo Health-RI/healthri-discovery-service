@@ -220,7 +220,10 @@ impl DatasetSettings {
         }
         if let Some(metadata) = metadata {
             if metadata.kind == DATETIME || metadata.kind == NUMBER {
-                return Some(self.range_filter_with(&key, Some(facet), &items, metadata, stats));
+                // a range made of several facets is titled by the facet of its own key, which CKAN translates; the
+                // title of one of its parts says nothing of the whole
+                let title_facet = if metadata.range_composite.is_empty() { Some(facet) } else { facets.get(&key) };
+                return Some(self.range_filter_with(&key, title_facet, &items, metadata, stats));
             }
         }
         let kind = metadata.map(|m| m.kind.clone()).unwrap_or_else(|| DROPDOWN.to_string());
@@ -265,7 +268,10 @@ impl DatasetSettings {
             source: Some(CKAN_SOURCE.into()),
             r#type: Some(metadata.kind.clone()),
             key: Some(key.to_string()),
-            label: label(facet, Some(metadata)),
+            label: label(facet, Some(metadata))
+                .filter(|_| facet.is_some() || metadata.stats_field.is_none())
+                .or_else(|| stats_label(metadata, stats))
+                .or_else(|| metadata.label.clone()),
             range,
             operators: Some(RANGE_OPERATORS.iter().map(|o| o.to_string()).collect()),
             group: Some(metadata.group.clone()),
@@ -377,12 +383,14 @@ fn default_groups() -> Vec<FilterGroup> {
 }
 
 /// The facets CKAN is asked for to make the filters of these groups: the facet of a filter, the facets of the parts of a
-/// range made of several, and none for a range that comes from stats (`temporal_coverage`).
+/// range made of several (and the key of the range, for its title), and none for a range that comes from stats
+/// (`temporal_coverage`).
 fn facets_of(groups: &[FilterGroup]) -> Vec<String> {
     let mut facets: Vec<String> = Vec::new();
     for filter in groups.iter().flat_map(|group| &group.filters) {
         let wanted: Vec<&String> = if !filter.range_composite.is_empty() {
-            filter.range_composite.iter().collect()
+            // the key of the range too: CKAN gives it a translated title, the parts have none that fits
+            std::iter::once(&filter.key).chain(filter.range_composite.iter()).collect()
         } else if filter.stats_field.is_some() {
             Vec::new()
         } else {
@@ -430,16 +438,14 @@ pub fn items_of(facet: &Value) -> Vec<ValueLabel> {
         .unwrap_or_default()
 }
 
-/// The title of the facet, else the configured label; for a range made of several facets the configured label wins,
-/// as the title of one of the components says nothing of the whole.
+/// The title of the facet, else the configured label.
 fn label(facet: Option<&Value>, metadata: Option<&Metadata>) -> Option<String> {
-    let configured = metadata.and_then(|m| m.label.clone());
-    if let (Some(metadata), Some(configured)) = (metadata, &configured) {
-        if !metadata.range_composite.is_empty() {
-            return Some(configured.clone());
-        }
-    }
-    facet.and_then(|facet| text(get(facet, "title"))).or(configured)
+    facet.and_then(|facet| text(get(facet, "title"))).or_else(|| metadata.and_then(|m| m.label.clone()))
+}
+
+/// The label CKAN gives the stats of a range, in the language of the request (`temporal_coverage`).
+fn stats_label(metadata: &Metadata, stats: &Map<String, Value>) -> Option<String> {
+    stats.get(metadata.stats_field.as_deref()?).and_then(|field| text(get(field, "label")))
 }
 
 fn stats_range(metadata: &Metadata, stats: &Map<String, Value>) -> Option<FilterRange> {
@@ -607,8 +613,8 @@ mod tests {
 
         assert!(facets.contains(&"has_topic".to_string()));
         assert!(facets.contains(&"min_typical_age".to_string()) && facets.contains(&"max_typical_age".to_string()));
-        // a range that is made of parts, or that comes from stats, is no facet of its own
-        assert!(!facets.contains(&"typical_age".to_string()));
+        // a range made of parts is asked by its own key as well, for its title; one that comes from stats has no facet
+        assert!(facets.contains(&"typical_age".to_string()));
         assert!(!facets.contains(&"temporal_coverage".to_string()));
         assert_eq!(facets.len(), facets.iter().collect::<std::collections::HashSet<_>>().len());
     }
@@ -676,6 +682,34 @@ mod tests {
         assert_eq!(filters[0].label.as_deref(), Some("Age"));
         assert_eq!(filters[0].range.as_ref().unwrap().min.as_deref(), Some("3"));
         assert_eq!(filters[0].range.as_ref().unwrap().max.as_deref(), Some("80"));
+    }
+
+    #[test]
+    fn a_range_made_of_parts_is_titled_by_the_facet_of_its_own_key_when_ckan_gives_one() {
+        let result = json!({"search_facets": {
+            "max_typical_age": {"title": "Maximum", "items": [{"name": "80", "display_name": "80", "count": 1}]},
+            "min_typical_age": {"title": "Minimum", "items": [{"name": "3", "display_name": "3", "count": 1}]},
+            "typical_age": {"title": "Leeftijdsbereik", "items": []}}});
+        let filters = settings().map(&result);
+        let age = filters.iter().find(|f| f.key.as_deref() == Some("typical_age")).unwrap();
+
+        assert_eq!(age.label.as_deref(), Some("Leeftijdsbereik"));
+        assert_eq!(age.range.as_ref().unwrap().min.as_deref(), Some("3"));
+        assert_eq!(age.range.as_ref().unwrap().max.as_deref(), Some("80"));
+    }
+
+    #[test]
+    fn a_range_from_stats_is_labelled_by_ckan_in_the_language_of_the_request() {
+        let result = json!({"search_facets": {}, "stats": {"stats_fields": {"temporal_coverage_range":
+            {"min": "2015-02-02T00:00:00Z", "max": "2021-12-31T00:00:00Z", "label": "Temporele dekking"}}}});
+        let filters = settings().map(&result);
+        let temporal = filters.iter().find(|f| f.key.as_deref() == Some("temporal_coverage")).unwrap();
+
+        assert_eq!(temporal.label.as_deref(), Some("Temporele dekking"));
+        // without the label of CKAN the configured one is used
+        let without = settings().map(&json!({"search_facets": {}}));
+        let temporal = without.iter().find(|f| f.key.as_deref() == Some("temporal_coverage")).unwrap();
+        assert_eq!(temporal.label.as_deref(), Some("Temporal coverage"));
     }
 
     #[test]
