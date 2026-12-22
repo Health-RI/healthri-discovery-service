@@ -49,6 +49,53 @@ pub fn escape(query: &str) -> String {
 /// before it is sent, so the user cannot add other operators with it.
 pub const TEXT_QUERY_PARSER: &str = "edismax";
 
+/// The fields the free text is searched in, with their weights (Solr's `qf`), when `SEARCH_QUERY_FIELDS` is not set.
+///
+/// One weight per property of the Health-RI model that should count more than the rest: the title and the health
+/// condition of interest 10, the keywords and the domain of the data 8, the anatomical location and the measurement
+/// technique 7, the description 5, the theme 4, the publisher 2. Everything else is found through `text`, the
+/// catch-all field, at weight 1.
+///
+/// The `search_*` fields are tokenised fields the CKAN extension fills while it indexes (the `solr: {search: ...}`
+/// mark of a property in the schema): the text of the property in every language and, for a term such as a SNOMED
+/// concept or an EDAM topic, its labels in every language. `title` and `notes` are CKAN's own text fields of the
+/// main language; the `search_title_translated` and `search_notes_translated` fields hold every language.
+pub const DEFAULT_QUERY_FIELDS: &str = "title^10 search_title_translated^10 search_health_condition_of_interest^10 \
+    search_tags_translated^8 search_has_topic^8 search_anatomical_location_covered^7 \
+    search_measurement_technique^7 notes^5 search_notes_translated^5 search_theme^4 search_publisher^2 text";
+
+/// The value of `SEARCH_QUERY_FIELDS` that leaves the fields and weights to CKAN (`name^4 title^4 tags^2 groups^2 text`).
+pub const CKAN_QUERY_FIELDS: &str = "ckan";
+
+/// The `qf` to send for the free text: `None` leaves it to CKAN, `Some` is a list of `field` or `field^weight`
+/// separated by spaces. Not set or empty gives [`DEFAULT_QUERY_FIELDS`]; a list that is not one is logged and replaced
+/// by the default as well, so a typo in the setting cannot take the search down.
+pub fn query_fields(setting: Option<&str>) -> Option<String> {
+    let default = || Some(DEFAULT_QUERY_FIELDS.split_whitespace().collect::<Vec<_>>().join(" "));
+    let setting = match setting.map(str::trim) {
+        None | Some("") => return default(),
+        Some(setting) => setting,
+    };
+    if setting.eq_ignore_ascii_case(CKAN_QUERY_FIELDS) {
+        return None;
+    }
+    let valid = setting.split_whitespace().all(|entry| {
+        let (field, weight) = match entry.split_once('^') {
+            Some((field, weight)) => (field, Some(weight)),
+            None => (entry, None),
+        };
+        !field.is_empty()
+            && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            && weight.is_none_or(|w| w.parse::<f32>().is_ok_and(|w| w.is_finite() && w >= 0.0))
+    });
+    if valid {
+        Some(setting.split_whitespace().collect::<Vec<_>>().join(" "))
+    } else {
+        tracing::error!("SEARCH_QUERY_FIELDS is not a list of field or field^weight, the default is used: {setting}");
+        default()
+    }
+}
+
 /// Appends Solr's fuzzy operator to each term so typos still match: a quarter of the length of the term in edits,
 /// at most two, over its real length (the escaping backslashes do not count). Numbers stay exact.
 pub fn apply_fuzzy(query: &str) -> String {
@@ -388,6 +435,30 @@ mod tests {
         assert_eq!(escape("colorectal cancer"), "colorectal cancer");
         assert_eq!(escape("a:b (c)"), "a\\:b \\(c\\)");
         assert_eq!(escape("  "), "  ");
+    }
+
+    #[test]
+    fn the_query_fields_default_to_the_weights_of_the_model() {
+        let fields = query_fields(None).unwrap();
+        assert!(fields.starts_with("title^10 search_title_translated^10 search_health_condition_of_interest^10"));
+        assert!(fields.ends_with("search_publisher^2 text"));
+        assert!(!fields.contains("  "), "one space between the entries");
+        assert_eq!(query_fields(Some("  ")), query_fields(None));
+    }
+
+    #[test]
+    fn the_query_fields_can_be_set_or_left_to_ckan() {
+        assert_eq!(query_fields(Some("title^3  text")), Some("title^3 text".to_string()));
+        assert_eq!(query_fields(Some("search_a.b^0.5 text")), Some("search_a.b^0.5 text".to_string()));
+        assert_eq!(query_fields(Some("ckan")), None);
+        assert_eq!(query_fields(Some("CKAN")), None);
+    }
+
+    #[test]
+    fn a_list_of_query_fields_that_is_not_one_gives_the_default() {
+        for bad in ["title^", "title^x", "title^-1", "^3", "title^3 te:xt", "title^1;rm", "title^NaN", "a b^c"] {
+            assert_eq!(query_fields(Some(bad)), query_fields(None), "{bad}");
+        }
     }
 
     #[test]

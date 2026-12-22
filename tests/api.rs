@@ -27,6 +27,10 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with_query_fields(healthri_discovery_service::search::query_fields(None)).await
+}
+
+async fn rig_with_query_fields(query_fields: Option<String>) -> Rig {
     let ckan = MockServer::start().await;
     let config = Config {
         ckan_url: ckan.uri(),
@@ -34,6 +38,7 @@ async fn rig() -> Rig {
         default_language: Some("en-GB".to_string()),
         cors_origins: vec!["http://localhost:3000".to_string()],
         ckan_timeout: std::time::Duration::from_secs(5),
+        query_fields,
         datasets: DatasetSettings::from_env(),
     };
     Rig { app: app(config).expect("the app builds"), ckan }
@@ -498,6 +503,53 @@ async fn the_free_text_is_read_by_the_edismax_parser_so_the_fuzzy_operator_is_on
     let answer = search(&rig.app, r#"{"query": "epidemiolgy"}"#).await;
 
     assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_free_text_is_searched_in_the_weighted_fields_of_the_model_by_default() {
+    let rig = rig().await;
+    search_mock(&rig.ckan, json!({"q": "cancer~1", "defType": "edismax"})).await;
+
+    let answer = search(&rig.app, r#"{"query": "cancer"}"#).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    let sent = the_search_ckan_received(&rig.ckan).await;
+    let qf = sent["qf"].as_str().expect("a qf is sent");
+    assert!(qf.starts_with("title^10 search_title_translated^10 search_health_condition_of_interest^10 "), "{qf}");
+    assert!(qf.contains(" notes^5 "), "{qf}");
+    assert!(qf.ends_with(" search_publisher^2 text"), "{qf}");
+}
+
+#[tokio::test]
+async fn the_fields_and_weights_of_the_free_text_can_be_set() {
+    let rig = rig_with_query_fields(healthri_discovery_service::search::query_fields(Some("title^3 text"))).await;
+    search_mock(&rig.ckan, json!({"q": "cancer~1", "defType": "edismax", "qf": "title^3 text"})).await;
+
+    let answer = search(&rig.app, r#"{"query": "cancer"}"#).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn ckan_can_be_left_to_choose_the_fields() {
+    let rig = rig_with_query_fields(healthri_discovery_service::search::query_fields(Some("ckan"))).await;
+    search_mock(&rig.ckan, json!({"q": "cancer~1", "defType": "edismax"})).await;
+
+    let answer = search(&rig.app, r#"{"query": "cancer"}"#).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(the_search_ckan_received(&rig.ckan).await.get("qf").is_none());
+}
+
+#[tokio::test]
+async fn a_search_without_text_sends_no_fields_either() {
+    let rig = rig().await;
+    search_mock(&rig.ckan, json!({"rows": 10})).await;
+
+    let answer = search(&rig.app, r#"{"query": ""}"#).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(the_search_ckan_received(&rig.ckan).await.get("qf").is_none());
 }
 
 #[tokio::test]

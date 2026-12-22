@@ -63,11 +63,36 @@ Environment variables.
 | `DEFAULT_ACCEPT_LANGUAGE` | `en-GB` | language when a request names none |
 | `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated |
 | `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
+| `SEARCH_QUERY_FIELDS` | the weights below | the fields of the free text search and their weights (Solr `qf`): `field^weight` separated by spaces. `ckan` leaves them to CKAN. A value that is not a list of those is logged and the default is used |
 | `DATASETS_FILTERS` | `access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title` | the facets asked of CKAN |
 | `DATASETS_FILTER_GROUPS` | one group `DEFAULT` with those filters | JSON, see below |
 | `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
 | `DATASETS_STATS_ENABLED` | `true` | ask CKAN for the min and max of the `statsField`s of the filters |
 | `RUST_LOG` | `info` | log level |
+
+### Weights of the free text search
+
+The free text is searched in these fields, with these weights (everything else is found through `text`, the catch-all
+field, at weight 1):
+
+| Property | Solr field | Weight |
+|---|---|---|
+| Title | `title`, `search_title_translated` | 10 |
+| Health condition of interest | `search_health_condition_of_interest` | 10 |
+| Keywords | `search_tags_translated` | 8 |
+| Domain of the data | `search_has_topic` | 8 |
+| Anatomical location covered | `search_anatomical_location_covered` | 7 |
+| Measurement technique | `search_measurement_technique` | 7 |
+| Description | `notes`, `search_notes_translated` | 5 |
+| Theme | `search_theme` | 4 |
+| Publisher | `search_publisher` | 2 |
+
+The `search_*` fields exist because the CKAN extension indexes them (a property that says `solr: {search: true}` in the
+schema gets one): the property's text in every language and, for a term such as a SNOMED concept, its labels in every
+language, so a Dutch word finds a dataset whatever the language of the request. The labels of terms that have none come
+from a CSV file (`ckan gdi-userportal translations import`, in the extension's README). Datasets are only findable through
+a `search_*` field after they have been indexed again (`ckan search-index rebuild`); the free text goes on working
+meanwhile, because the fields exist in Solr (as empty ones) as soon as the CKAN extension has started.
 
 `DATASETS_FILTER_GROUPS` sets which filters there are, their type and their group:
 

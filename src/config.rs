@@ -8,6 +8,7 @@
 //! | `DEFAULT_ACCEPT_LANGUAGE` | `en-GB` | language used when a request names none |
 //! | `CORS_ORIGINS` | `http://localhost:3000` | allowed origins, comma separated |
 //! | `CKAN_TIMEOUT_SECONDS` | `30` | timeout of a call to CKAN |
+//! | `SEARCH_QUERY_FIELDS` | the weights of the model, see [`crate::search::DEFAULT_QUERY_FIELDS`] | fields and weights of the free text (`field^weight` separated by spaces); `ckan` leaves them to CKAN |
 //!
 //! The filters on offer are set with the `DATASETS_*` variables, see [`DatasetSettings`].
 
@@ -23,6 +24,8 @@ pub struct Config {
     pub default_language: Option<String>,
     pub cors_origins: Vec<String>,
     pub ckan_timeout: Duration,
+    /// The `qf` of the free text search; `None` leaves the fields and weights to CKAN.
+    pub query_fields: Option<String>,
     pub datasets: DatasetSettings,
 }
 
@@ -49,6 +52,7 @@ impl Config {
             ckan_timeout: Duration::from_secs(
                 variable("CKAN_TIMEOUT_SECONDS").and_then(|s| s.parse().ok()).unwrap_or(30),
             ),
+            query_fields: crate::search::query_fields(variable("SEARCH_QUERY_FIELDS").as_deref()),
             datasets: DatasetSettings::from_env(),
         }
     }
