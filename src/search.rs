@@ -52,10 +52,11 @@ pub const TEXT_QUERY_PARSER: &str = "edismax";
 
 /// The fields the free text is searched in, with their weights (Solr's `qf`), when `SEARCH_QUERY_FIELDS` is not set.
 ///
-/// One weight per property of the Health-RI model that should count more than the rest: the title and the health
-/// condition of interest 10, the keywords and the domain of the data 8, the anatomical location and the measurement
-/// technique 7, the description 5, the theme 4, the publisher 2. Everything else is found through `text`, the
-/// catch-all field, at weight 1.
+/// These are the properties of the dataset that the property list of the Health-RI model 2.1.0 marks as searchable. The
+/// weights are the ones the portal had (title and health condition of interest 10, the keywords and the domain of the
+/// data 8, the anatomical location and the measurement technique 7, the description 5, the theme 4, the publisher 2); a
+/// searchable property that had none weighs 1. The catch-all field `text` is not searched: a property that is not in the
+/// list (a distribution, an access service, a dataset series, an access right) is not found by the free text.
 ///
 /// The `search_*` fields are tokenised fields the CKAN extension fills while it indexes (the `solr: {search: ...}`
 /// mark of a property in the schema): the text of the property in every language and, for a term such as a SNOMED
@@ -63,7 +64,9 @@ pub const TEXT_QUERY_PARSER: &str = "edismax";
 /// main language; the `search_title_translated` and `search_notes_translated` fields hold every language.
 pub const DEFAULT_QUERY_FIELDS: &str = "title^10 search_title_translated^10 search_health_condition_of_interest^10 \
     search_tags_translated^8 search_has_topic^8 search_anatomical_location_covered^7 \
-    search_measurement_technique^7 notes^5 search_notes_translated^5 search_theme^4 search_publisher^2 text";
+    search_measurement_technique^7 notes^5 search_notes_translated^5 search_theme^4 search_publisher^2 \
+    search_alternative_title search_code_values search_coding_system search_health_theme search_identifier \
+    search_in_series search_creator search_contact search_qualified_attribution search_provenance";
 
 /// The value of `SEARCH_QUERY_FIELDS` that leaves the fields and weights to CKAN (`name^4 title^4 tags^2 groups^2 text`).
 pub const CKAN_QUERY_FIELDS: &str = "ckan";
@@ -84,7 +87,8 @@ pub fn query_fields(setting: Option<&str>) -> Option<String> {
 /// holds everything. The other agents (creator, contact point) join when they have a `search_` field of their own.
 pub const DEFAULT_PHRASE_FIELDS: &str = "title^20 search_title_translated^20 search_health_condition_of_interest^20 \
     search_tags_translated^16 search_has_topic^16 search_anatomical_location_covered^14 \
-    search_measurement_technique^14 notes^10 search_notes_translated^10 search_publisher^4";
+    search_measurement_technique^14 notes^10 search_notes_translated^10 search_publisher^4 search_creator^2 \
+    search_contact^2 search_qualified_attribution^2 search_in_series^2";
 
 /// The value of `SEARCH_PHRASE_FIELDS` that turns the phrase boost off.
 pub const NO_PHRASE_FIELDS: &str = "none";
@@ -249,9 +253,13 @@ fn index_of_field(clauses: &[String], field: &str) -> Option<usize> {
 }
 
 /// The facets of the query that CKAN answers, as the `fq` of Solr: one clause per key, joined with `AND`; the
-/// values of a key are joined with the operator of the query.
+/// values of a key are joined with `OR`.
+///
+/// The `operator` of the query is not used: the Java service joins the values of one key with it, and the portal sends
+/// `AND` as soon as there is a text and a facet, so two ticked boxes of one filter would narrow the result instead of
+/// widening it. Within a filter the choice is any of the values; between filters it is all of them.
 pub fn facet_query(query: &DatasetSearchQuery) -> String {
-    let operator = if query.operator.as_deref() == Some("AND") { " AND " } else { " OR " };
+    let operator = " OR ";
     let mut keys: Vec<&str> = Vec::new();
     for facet in ckan_facets(query) {
         let key = facet.key.as_deref().unwrap_or_default();
@@ -524,7 +532,21 @@ mod tests {
     fn the_query_fields_default_to_the_weights_of_the_model() {
         let fields = query_fields(None).unwrap();
         assert!(fields.starts_with("title^10 search_title_translated^10 search_health_condition_of_interest^10"));
-        assert!(fields.ends_with("search_publisher^2 text"));
+        // the catch-all field is not searched: only the properties the property list marks as searchable
+        assert!(!fields.split_whitespace().any(|field| field == "text"));
+        for weighted in ["search_theme^4", "search_publisher^2", "notes^5"] {
+            assert!(fields.split_whitespace().any(|field| field == weighted), "{weighted}");
+        }
+        // a searchable property that had no weight weighs 1: it is listed without one
+        for plain in [
+            "search_creator",
+            "search_contact",
+            "search_in_series",
+            "search_qualified_attribution",
+            "search_identifier",
+        ] {
+            assert!(fields.split_whitespace().any(|field| field == plain), "{plain}");
+        }
         assert!(!fields.contains("  "), "one space between the entries");
         assert_eq!(query_fields(Some("  ")), query_fields(None));
     }
@@ -579,15 +601,16 @@ mod tests {
     }
 
     #[test]
-    fn values_of_a_key_use_the_operator_of_the_query() {
+    fn values_of_a_key_are_any_of_them_whatever_the_operator_of_the_query() {
         let mut query = query(vec![
             facet("theme", "DROPDOWN", "=", "a"),
             facet("theme", "DROPDOWN", "=", "b"),
             facet("tags", "DROPDOWN", "=", "x"),
         ]);
         assert_eq!(facet_query(&query), "theme:(\"a\" OR \"b\") AND tags:(\"x\")");
+        // the portal sends AND as soon as there is a text and a facet: the values of one filter stay alternatives
         query.operator = Some("AND".into());
-        assert_eq!(facet_query(&query), "theme:(\"a\" AND \"b\") AND tags:(\"x\")");
+        assert_eq!(facet_query(&query), "theme:(\"a\" OR \"b\") AND tags:(\"x\")");
     }
 
     #[test]

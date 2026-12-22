@@ -68,16 +68,17 @@ Environment variables.
 | `HELPTEXT_FILTERS_SOURCE` | not set: CKAN | a YAML file (path or URL) with the help texts of the filters, see below |
 | `HELPTEXT_DATASET_SOURCE` | not set: CKAN | a YAML file (path or URL) with the help texts of the properties of a dataset |
 | `HELPTEXT_CACHE_TTL_SECONDS` | `300` | how long a YAML file is used before it is read again |
-| `DATASETS_FILTERS` | `access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title` | the facets asked of CKAN |
-| `DATASETS_FILTER_GROUPS` | one group `DEFAULT` with those filters | JSON, see below |
+| `DATASETS_FILTERS` | the facets of the filters of the default groups (below) | the facets asked of CKAN |
+| `DATASETS_FILTER_GROUPS` | the groups `GENERAL` and `MORE` of the property list, see below | JSON, see below |
 | `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
 | `DATASETS_STATS_ENABLED` | `true` | ask CKAN for the min and max of the `statsField`s of the filters |
 | `RUST_LOG` | `info` | log level |
 
 ### Weights of the free text search
 
-The free text is searched in these fields, with these weights (everything else is found through `text`, the catch-all
-field, at weight 1):
+The free text is searched in these fields, with these weights. These are the properties of the dataset that the property
+list of the Health-RI model 2.1.0 marks as searchable. **The catch-all field `text` is not searched**: what is not in
+this list (a distribution, an access service, a dataset series, an access right) is not found by the free text.
 
 | Property | Solr field | Weight |
 |---|---|---|
@@ -89,15 +90,19 @@ field, at weight 1):
 | Measurement technique | `search_measurement_technique` | 7 |
 | Description | `notes`, `search_notes_translated` | 5 |
 | Theme | `search_theme` | 4 |
-| Publisher | `search_publisher` | 2 |
+| Publisher (name, translated name, type, identifier) | `search_publisher` | 2 |
+| Alternative title, code values, coding system, health theme, identifier | `search_alternative_title`, `search_code_values`, `search_coding_system`, `search_health_theme`, `search_identifier` | 1 |
+| Dataset series (the title) | `search_in_series` | 1 |
+| Creator, contact point, qualified attribution agent (name, translated name, identifier) | `search_creator`, `search_contact`, `search_qualified_attribution` | 1 |
+| Provenance statement | `search_provenance` | 1 |
 
 The `search_*` fields exist because the CKAN extension indexes them (a property that says `solr: {search: true}` in the
 schema gets one): the property's text in every language and, for a term such as a SNOMED concept, its labels in every
 language, so a Dutch word finds a dataset whatever the language of the request. The labels of terms that have none come
-from a CSV file (`ckan gdi-userportal translations import`, in the extension's README). **Deploy the CKAN extension first.** The fields are added to the Solr core when CKAN starts; a service that asks for
+from a CSV file (`ckan gdi-userportal translations import`, in the extension's README). **Deploy the CKAN extension first, and rebuild the index (`ckan search-index rebuild`) before this service takes over: a dataset that was not indexed again has none of the `search_*` fields, and without `text` it is not found.** The fields are added to the Solr core when CKAN starts; a service that asks for
 fields the core does not have gets an error from Solr (`undefined field`), so a search fails until CKAN has run. Datasets
-are only findable through a `search_*` field after they have been indexed again (`ckan search-index rebuild`); the free
-text goes on working meanwhile. To run against a CKAN without them set `SEARCH_QUERY_FIELDS=ckan`.
+are only findable through a `search_*` field after they have been indexed again. To run against a CKAN without them set
+`SEARCH_QUERY_FIELDS=ckan`, or list the fields it has.
 
 `DATASETS_FILTER_GROUPS` sets which filters there are, their type and their group:
 
@@ -114,6 +119,23 @@ text goes on working meanwhile. To run against a CKAN without them set `SEARCH_Q
 `type` is `DROPDOWN` (default), `DATETIME` or `NUMBER`. `label` is for a filter that has no facet of its own to take a
 title from. `statsField` is the Solr field to take the min and max of the range from. `rangeComposite` merges the
 facets that make up one range. A facet has to be in `DATASETS_FILTERS` to be asked of CKAN.
+
+The default groups are the filters of the property list of the Health-RI model 2.1.0. `GENERAL` is the panel that is always
+open, `MORE` is "more filters":
+
+| Group | Filters |
+|---|---|
+| `GENERAL` | domain of the data, health condition of interest, health theme, anatomical location, measurement technique, access rights, language, code values, coding system, publisher, release date (`issued`), number of records, age range (`typical_age`, from `min_typical_age` and `max_typical_age`) |
+| `MORE` | theme, keywords, dataset series, last modified, temporal coverage, number of unique individuals, frequency, dataset status, applicable legislation, conforms to, is referenced by, legal basis, purpose, personal data, temporal resolution, dataset type, other identifier, type of the creator, type of the publisher, name and role of the other responsible organisation, type of the activity |
+
+**Values of one filter are alternatives, filters are cumulative.** Ticking two values of one filter gives the datasets that
+have either; a second filter narrows that. The `operator` of the request is not used for this: the portal sends `AND` as soon
+as there is a text and a facet, which in the Java service made two ticked values of one filter narrow the result.
+
+**Ranges** (`DATETIME`, `NUMBER`) offer the operators `=`, `>`, `<`, `>=`, `<=` and the lowest and highest value of the
+datasets of the search, as the Java service does. Nothing is cut off: one extreme value (a temporal coverage that ends in
+2032) widens the range. A dataset without a value is not in the result once a bound is set. The age range keeps the datasets
+whose typical age overlaps the range asked; the temporal coverage those whose period intersects it.
 
 CKAN must offer `enhanced_package_show`, `enhanced_package_search`, `gdi_dataset_help_texts_show` and
 `gdi_filter_help_texts_show` (ckanext-gdi-userportal). Without the help-text actions the service still works; it logs

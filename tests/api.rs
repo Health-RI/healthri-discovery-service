@@ -620,7 +620,9 @@ async fn the_free_text_is_searched_in_the_weighted_fields_of_the_model_by_defaul
     let qf = sent["qf"].as_str().expect("a qf is sent");
     assert!(qf.starts_with("title^10 search_title_translated^10 search_health_condition_of_interest^10 "), "{qf}");
     assert!(qf.contains(" notes^5 "), "{qf}");
-    assert!(qf.ends_with(" search_publisher^2 text"), "{qf}");
+    assert!(qf.contains(" search_publisher^2 "), "{qf}");
+    assert!(qf.split_whitespace().all(|field| field != "text"), "the catch-all field is not searched: {qf}");
+    assert!(qf.contains(" search_creator ") && qf.ends_with(" search_provenance"), "{qf}");
 }
 
 #[tokio::test]
@@ -888,7 +890,9 @@ async fn the_filters_are_the_facets_of_ckan_in_their_groups() {
 
     let filters = body.as_array().unwrap();
     let find = |key: &str| filters.iter().find(|f| f["key"] == key).unwrap_or_else(|| panic!("no filter {key}"));
-    assert_eq!(find("theme")["group"], "DEFAULT");
+    assert_eq!(find("theme")["group"], "MORE");
+    assert_eq!(find("issued")["group"], "GENERAL", "a range filter that is not under more filters");
+    assert_eq!(find("temporal_coverage")["group"], "MORE");
     assert_eq!(find("unlisted")["group"], "NO_GROUP");
     assert_eq!(find("modified")["type"], "DATETIME", "a configured range filter is there without a facet");
     assert_eq!(find("number_of_records")["type"], "NUMBER");
@@ -1022,7 +1026,8 @@ async fn the_values_of_a_filter_merge_too() {
 async fn a_merged_value_selects_the_datasets_with_any_of_its_iris() {
     let rig = rig().await;
     let alternatives = format!("(\"{LOC_ENGLISH}\" OR \"{EU_ENGLISH}\")");
-    search_mock(&rig.ckan, json!({"fq": format!("language:({alternatives} AND \"{EU_DUTCH}\")")})).await;
+    // the portal sends AND with a facet, but two ticked values of one filter are alternatives
+    search_mock(&rig.ckan, json!({"fq": format!("language:({alternatives} OR \"{EU_DUTCH}\")")})).await;
 
     let body = json!({"operator": "AND", "facets": [
         {"source": "ckan", "type": "DROPDOWN", "key": "language", "value": format!("{LOC_ENGLISH} {EU_ENGLISH}"), "operator": "="},

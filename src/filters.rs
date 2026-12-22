@@ -51,8 +51,8 @@ pub struct FilterGroup {
 ///
 /// | variable | default | meaning |
 /// |---|---|---|
-/// | `DATASETS_FILTERS` | `access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title` | the facets asked of CKAN |
-/// | `DATASETS_FILTER_GROUPS` | one group `DEFAULT` with those facets | JSON: `[{"key":"…","filters":[{"key":"…","type":"DATETIME"}]}]` |
+/// | `DATASETS_FILTERS` | the facets of the filters of the groups | the facets asked of CKAN |
+/// | `DATASETS_FILTER_GROUPS` | the groups `GENERAL` and `MORE` of the property list (below) | JSON: `[{"key":"…","filters":[{"key":"…","type":"DATETIME"}]}]` |
 /// | `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
 /// | `DATASETS_STATS_ENABLED` | `true` | ask CKAN for the min and max of the stats fields |
 #[derive(Debug, Clone)]
@@ -74,13 +74,9 @@ struct Metadata {
     stats_field: Option<String>,
 }
 
-const DEFAULT_FACETS: &str =
-    "access_rights,theme,tags,publisher_name,res_format,modified,number_of_records,vocab_in_series_title";
-
 impl DatasetSettings {
     pub fn from_env() -> Self {
         let variable = |name: &str| env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        let facets = split(&variable("DATASETS_FILTERS").unwrap_or_else(|| DEFAULT_FACETS.to_string()));
         let groups = match variable("DATASETS_FILTER_GROUPS") {
             Some(json) => serde_json::from_str(&json).unwrap_or_else(|error| {
                 tracing::error!("DATASETS_FILTER_GROUPS is not valid, the default groups are used: {error}");
@@ -88,6 +84,7 @@ impl DatasetSettings {
             }),
             None => default_groups(),
         };
+        let facets = variable("DATASETS_FILTERS").map(|list| split(&list)).unwrap_or_else(|| facets_of(&groups));
         let no_group_key = variable("DATASETS_NO_GROUP_KEY").unwrap_or_else(|| "NO_GROUP".to_string());
         let stats_enabled = variable("DATASETS_STATS_ENABLED").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(true);
         Self::new(facets, groups, no_group_key, stats_enabled)
@@ -313,25 +310,91 @@ impl DatasetSettings {
     }
 }
 
+/// The filters of the property list of the Health-RI model 2.1.0: the ones that are always shown (`GENERAL`) and the ones
+/// under "more filters" (`MORE`). Filters are never merged across properties: the type of the publisher and the type of
+/// the creator are two filters.
 fn default_groups() -> Vec<FilterGroup> {
-    let filter = |key: &str, kind: Option<&str>| FilterSpec {
-        key: key.into(),
-        kind: kind.map(String::from),
-        ..Default::default()
-    };
-    vec![FilterGroup {
-        key: "DEFAULT".into(),
+    let dropdown = |key: &str| FilterSpec { key: key.into(), ..Default::default() };
+    let range = |key: &str, kind: &str| FilterSpec { key: key.into(), kind: Some(kind.into()), ..Default::default() };
+    let general = FilterGroup {
+        key: "GENERAL".into(),
         filters: vec![
-            filter("access_rights", None),
-            filter("theme", None),
-            filter("tags", None),
-            filter("publisher_name", None),
-            filter("res_format", None),
-            filter("modified", Some("datetime")),
-            filter("number_of_records", Some("number")),
-            filter("vocab_in_series_title", None),
+            dropdown("has_topic"),
+            dropdown("health_condition_of_interest"),
+            dropdown("health_theme"),
+            dropdown("anatomical_location_covered"),
+            dropdown("measurement_technique"),
+            dropdown("access_rights"),
+            dropdown("language"),
+            dropdown("code_values"),
+            dropdown("coding_system"),
+            dropdown("publisher_name"),
+            range("issued", "datetime"),
+            range("number_of_records", "number"),
+            FilterSpec {
+                key: "typical_age".into(),
+                kind: Some("number".into()),
+                range_composite: vec!["min_typical_age".into(), "max_typical_age".into()],
+                label: Some("Age range".into()),
+                ..Default::default()
+            },
         ],
-    }]
+    };
+    let more = FilterGroup {
+        key: "MORE".into(),
+        filters: vec![
+            dropdown("theme"),
+            dropdown("tags"),
+            dropdown("vocab_in_series_title"),
+            range("modified", "datetime"),
+            FilterSpec {
+                key: "temporal_coverage".into(),
+                kind: Some("datetime".into()),
+                label: Some("Temporal coverage".into()),
+                stats_field: Some("temporal_coverage_range".into()),
+                ..Default::default()
+            },
+            range("number_of_unique_individuals", "number"),
+            dropdown("frequency"),
+            dropdown("dataset_status"),
+            dropdown("applicable_legislation"),
+            dropdown("conforms_to"),
+            dropdown("is_referenced_by"),
+            dropdown("legal_basis"),
+            dropdown("purpose"),
+            dropdown("personal_data"),
+            dropdown("temporal_resolution"),
+            dropdown("vocab_dcat_type"),
+            dropdown("alternate_identifier_notation"),
+            dropdown("creator_type"),
+            dropdown("publisher_type"),
+            dropdown("vocab_qualified_attribution_agent_name"),
+            dropdown("vocab_qualified_attribution_role"),
+            dropdown("was_generated_by_dct_type"),
+        ],
+    };
+    vec![general, more]
+}
+
+/// The facets CKAN is asked for to make the filters of these groups: the facet of a filter, the facets of the parts of a
+/// range made of several, and none for a range that comes from stats (`temporal_coverage`).
+fn facets_of(groups: &[FilterGroup]) -> Vec<String> {
+    let mut facets: Vec<String> = Vec::new();
+    for filter in groups.iter().flat_map(|group| &group.filters) {
+        let wanted: Vec<&String> = if !filter.range_composite.is_empty() {
+            filter.range_composite.iter().collect()
+        } else if filter.stats_field.is_some() {
+            Vec::new()
+        } else {
+            vec![&filter.key]
+        };
+        for facet in wanted {
+            if !facets.contains(facet) {
+                facets.push(facet.clone());
+            }
+        }
+    }
+    facets
 }
 
 fn split(list: &str) -> Vec<String> {
@@ -460,7 +523,7 @@ mod tests {
     use super::*;
 
     fn settings() -> DatasetSettings {
-        DatasetSettings::new(split(DEFAULT_FACETS), default_groups(), "NO_GROUP".into(), true)
+        DatasetSettings::new(facets_of(&default_groups()), default_groups(), "NO_GROUP".into(), true)
     }
 
     #[test]
@@ -479,7 +542,7 @@ mod tests {
         assert_eq!(theme.key.as_deref(), Some("theme"));
         assert_eq!(theme.label.as_deref(), Some("Theme"));
         assert_eq!(theme.r#type.as_deref(), Some("DROPDOWN"));
-        assert_eq!(theme.group.as_deref(), Some("DEFAULT"));
+        assert_eq!(theme.group.as_deref(), Some("MORE"));
         assert_eq!(theme.values.as_ref().unwrap()[0].count, Some(3));
     }
 
@@ -487,9 +550,67 @@ mod tests {
     fn range_filters_missing_from_the_facets_are_added() {
         let filters = settings().map(&json!({"search_facets": {}}));
         let keys: Vec<_> = filters.iter().map(|f| f.key.clone().unwrap()).collect();
-        assert_eq!(keys, vec!["modified", "number_of_records"]);
+        assert_eq!(
+            keys,
+            vec![
+                "issued",
+                "number_of_records",
+                "typical_age",
+                "modified",
+                "temporal_coverage",
+                "number_of_unique_individuals"
+            ]
+        );
         assert_eq!(filters[0].operators.as_ref().unwrap().len(), 5);
         assert!(filters[0].range.is_none());
+    }
+
+    #[test]
+    fn the_default_filters_are_those_of_the_property_list() {
+        let settings = settings();
+        let group = |key: &str| settings.group_of(key);
+
+        // "yes" is a filter that is always shown, "yes (more filters)" is under more filters
+        for key in [
+            "has_topic",
+            "health_condition_of_interest",
+            "health_theme",
+            "anatomical_location_covered",
+            "language",
+            "access_rights",
+            "publisher_name",
+            "issued",
+            "typical_age",
+        ] {
+            assert_eq!(group(key), "GENERAL", "{key}");
+        }
+        for key in [
+            "theme",
+            "tags",
+            "modified",
+            "temporal_coverage",
+            "vocab_in_series_title",
+            "creator_type",
+            "publisher_type",
+            "applicable_legislation",
+            "vocab_qualified_attribution_role",
+        ] {
+            assert_eq!(group(key), "MORE", "{key}");
+        }
+        // the filter on a distribution property is gone
+        assert_eq!(group("res_format"), "NO_GROUP");
+    }
+
+    #[test]
+    fn the_default_facets_are_those_of_the_filters_and_the_parts_of_their_ranges() {
+        let facets = facets_of(&default_groups());
+
+        assert!(facets.contains(&"has_topic".to_string()));
+        assert!(facets.contains(&"min_typical_age".to_string()) && facets.contains(&"max_typical_age".to_string()));
+        // a range that is made of parts, or that comes from stats, is no facet of its own
+        assert!(!facets.contains(&"typical_age".to_string()));
+        assert!(!facets.contains(&"temporal_coverage".to_string()));
+        assert_eq!(facets.len(), facets.iter().collect::<std::collections::HashSet<_>>().len());
     }
 
     #[test]
@@ -566,7 +687,7 @@ mod tests {
 
     #[test]
     fn a_filter_in_no_group_gets_the_default_key() {
-        assert_eq!(settings().group_of("theme"), "DEFAULT");
+        assert_eq!(settings().group_of("theme"), "MORE");
         assert_eq!(settings().group_of("unknown"), "NO_GROUP");
     }
 }
