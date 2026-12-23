@@ -182,7 +182,15 @@ impl DatasetSettings {
                 filters.push(self.range_filter(key, None, metadata, stats));
             }
         }
+        // the order of the groups decides, not the order CKAN answers in, and a range that comes from stats has
+        // no facet at all; a filter that is in no group stays last, in the order of CKAN
+        filters.sort_by_key(|filter| self.position_of(filter.key.as_deref()));
         filters
+    }
+
+    /// The place of a filter in the groups, counting group after group.
+    fn position_of(&self, key: Option<&str>) -> usize {
+        key.and_then(|key| self.metadata.iter().position(|(k, _)| k == key)).unwrap_or(usize::MAX)
     }
 
     fn filter(
@@ -341,7 +349,6 @@ fn default_groups() -> Vec<FilterGroup> {
                 key: "typical_age".into(),
                 kind: Some("number".into()),
                 range_composite: vec!["min_typical_age".into(), "max_typical_age".into()],
-                label: Some("Age range".into()),
                 ..Default::default()
             },
         ],
@@ -356,7 +363,6 @@ fn default_groups() -> Vec<FilterGroup> {
             FilterSpec {
                 key: "temporal_coverage".into(),
                 kind: Some("datetime".into()),
-                label: Some("Temporal coverage".into()),
                 stats_field: Some("temporal_coverage_range".into()),
                 ..Default::default()
             },
@@ -544,8 +550,7 @@ mod tests {
     fn dropdown_facets_become_filters_with_values() {
         let result = json!({"search_facets": {"theme": {"title": "Theme", "items": [{"name": "a", "display_name": "A", "count": 3}]}}});
         let filters = settings().map(&result);
-        let theme = &filters[0];
-        assert_eq!(theme.key.as_deref(), Some("theme"));
+        let theme = filters.iter().find(|f| f.key.as_deref() == Some("theme")).unwrap();
         assert_eq!(theme.label.as_deref(), Some("Theme"));
         assert_eq!(theme.r#type.as_deref(), Some("DROPDOWN"));
         assert_eq!(theme.group.as_deref(), Some("MORE"));
@@ -706,10 +711,36 @@ mod tests {
         let temporal = filters.iter().find(|f| f.key.as_deref() == Some("temporal_coverage")).unwrap();
 
         assert_eq!(temporal.label.as_deref(), Some("Temporele dekking"));
-        // without the label of CKAN the configured one is used
+        // the defaults carry no literal label: without the label of CKAN there is none
         let without = settings().map(&json!({"search_facets": {}}));
         let temporal = without.iter().find(|f| f.key.as_deref() == Some("temporal_coverage")).unwrap();
-        assert_eq!(temporal.label.as_deref(), Some("Temporal coverage"));
+        assert_eq!(temporal.label, None);
+    }
+
+    #[test]
+    fn the_order_of_the_groups_decides_the_order_of_the_filters() {
+        let spec = |key: &str, kind: Option<&str>, stats: Option<&str>| FilterSpec {
+            key: key.into(),
+            kind: kind.map(String::from),
+            stats_field: stats.map(String::from),
+            ..Default::default()
+        };
+        let groups = vec![
+            FilterGroup {
+                key: "A".into(),
+                filters: vec![spec("zeta", None, None), spec("range", Some("datetime"), Some("range_field"))],
+            },
+            FilterGroup { key: "B".into(), filters: vec![spec("alpha", None, None)] },
+        ];
+        // `alpha` comes first from CKAN, `other` is in no group, `range` has no facet at all
+        let settings = DatasetSettings::new(vec!["alpha".into(), "zeta".into()], groups, "NO_GROUP".into(), true);
+        let result = json!({"search_facets": {
+            "alpha": {"title": "Alpha", "items": []},
+            "other": {"title": "Other", "items": []},
+            "zeta": {"title": "Zeta", "items": []}
+        }, "stats": {"stats_fields": {"range_field": {"min": "2000-01-01T00:00:00Z", "max": "2020-01-01T00:00:00Z"}}}});
+        let keys: Vec<_> = settings.map(&result).into_iter().map(|f| f.key.unwrap()).collect();
+        assert_eq!(keys, ["zeta", "range", "alpha", "other"]);
     }
 
     #[test]

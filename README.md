@@ -68,8 +68,8 @@ Environment variables.
 | `HELPTEXT_FILTERS_SOURCE` | not set: CKAN | a YAML file (path or URL) with the help texts of the filters, see below |
 | `HELPTEXT_DATASET_SOURCE` | not set: CKAN | a YAML file (path or URL) with the help texts of the properties of a dataset |
 | `HELPTEXT_CACHE_TTL_SECONDS` | `300` | how long a YAML file is used before it is read again |
-| `DATASETS_FILTERS` | the facets of the filters of the default groups (below) | the facets asked of CKAN |
-| `DATASETS_FILTER_GROUPS` | the groups `GENERAL` and `MORE` of the property list, see below | JSON, see below |
+| `DATASETS_FILTERS` | the facets of the filters of the groups | the facets asked of CKAN. Leave it unset: it follows `DATASETS_FILTER_GROUPS` |
+| `DATASETS_FILTER_GROUPS` | the groups `GENERAL` and `MORE` of the property list, see below | JSON: the filters, their type, their group and their order, see below |
 | `DATASETS_NO_GROUP_KEY` | `NO_GROUP` | the group of a filter that is in no group |
 | `DATASETS_STATS_ENABLED` | `true` | ask CKAN for the min and max of the `statsField`s of the filters |
 | `RUST_LOG` | `info` | log level |
@@ -109,21 +109,38 @@ fields the core does not have gets an error from Solr (`undefined field`), so a 
 are only findable through a `search_*` field after they have been indexed again. To run against a CKAN without them set
 `SEARCH_QUERY_FIELDS=ckan`, or list the fields it has.
 
-`DATASETS_FILTER_GROUPS` sets which filters there are, their type and their group:
+`DATASETS_FILTER_GROUPS` sets which filters there are, their type, their group and their order:
 
 ```json
-[{"key": "DEFAULT", "filters": [
+[{"key": "GENERAL", "filters": [
   {"key": "theme"},
   {"key": "modified", "type": "DATETIME"},
   {"key": "number_of_records", "type": "NUMBER"},
-  {"key": "temporal_coverage", "type": "DATETIME", "label": "Temporal coverage", "statsField": "temporal_coverage_range"},
-  {"key": "typical_age", "type": "NUMBER", "label": "Age", "rangeComposite": ["min_typical_age", "max_typical_age"]}
+  {"key": "typical_age", "type": "NUMBER", "rangeComposite": ["min_typical_age", "max_typical_age"]}
+]},
+{"key": "MORE", "filters": [
+  {"key": "temporal_coverage", "type": "DATETIME", "statsField": "temporal_coverage_range"}
 ]}]
 ```
 
-`type` is `DROPDOWN` (default), `DATETIME` or `NUMBER`. `label` is for a filter that has no facet of its own to take a
-title from. `statsField` is the Solr field to take the min and max of the range from. `rangeComposite` merges the
-facets that make up one range. A facet has to be in `DATASETS_FILTERS` to be asked of CKAN.
+`type` is `DROPDOWN` (default), `DATETIME` or `NUMBER`. `statsField` is the Solr field to take the min and max of the range
+from. `rangeComposite` merges the facets that make up one range. The facets asked of CKAN are those of the filters here,
+unless `DATASETS_FILTERS` is set; then a facet has to be in that list to be asked of CKAN.
+
+Setting the variable replaces the default groups as a whole: list every filter, not just the change.
+A value that is not valid JSON is logged and the default groups are used.
+
+**Order.** The filters come back in the order of the groups, group after group and, in a group, in the order of the list,
+whatever the order CKAN answers in. A range that comes from stats (`temporal_coverage`) has no facet and sits where it is
+listed. A filter that CKAN returns and no group lists comes last, in the group `DATASETS_NO_GROUP_KEY`. To add, remove or
+reorder a filter, change the list and restart the service; no release is needed. A new filter needs a field that Solr
+indexes as a facet.
+
+**Labels.** The title of a filter is the title CKAN gives its facet, in the language of the request: a `term_translation`
+row of CKAN keyed by the name of the Solr field (`has_topic`, `typical_age`, ...); the title of a range that comes from
+stats is the `label` CKAN gives the stats field. Those are the only labels the defaults use. A filter without such a row has
+no label. The groups can still carry a literal `"label"` per filter, used only when CKAN gives none; do not use it for
+filters that have a translation.
 
 The default groups are the filters of the property list of the Health-RI model 2.1.0. `GENERAL` is the panel that is always
 open, `MORE` is "more filters":
