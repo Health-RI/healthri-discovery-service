@@ -50,7 +50,7 @@ Errors have one shape, `{"title": …, "status": …, "detail": …}`:
 
 Descriptions are Markdown and are handed on exactly as CKAN holds them: `description` of a dataset, a series, a
 distribution, an access service and a variable column, `endpointDescription`, `versionNotes`, `populationCoverage`
-and the `label` of a `provenance` statement. Line breaks, lists, tables, code (also indented) and links are kept, and
+and each `provenance` statement. Line breaks, lists, tables, code (also indented) and links are kept, and
 nothing is stripped, escaped or sanitised; **the client renders the Markdown and must sanitise the HTML it produces.**
 Titles, labels and help texts are plain text. Help texts have their white space collapsed.
 

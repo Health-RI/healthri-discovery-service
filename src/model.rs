@@ -104,12 +104,6 @@ pub struct DatasetsSearchResponse {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct RetrievedDatasetProvenanceItem {
-    #[serde(rename = "label", default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RetrievedDatasetQualifiedRelationItem {
     #[serde(rename = "relation", default, skip_serializing_if = "Option::is_none")]
     pub relation: Option<String>,
@@ -186,7 +180,7 @@ pub struct RetrievedDataset {
     #[serde(rename = "keywords", default)]
     pub keywords: Vec<String>,
     #[serde(rename = "provenance", default)]
-    pub provenance: Vec<RetrievedDatasetProvenanceItem>,
+    pub provenance: Vec<String>,
     #[serde(rename = "distributions", default)]
     pub distributions: Vec<RetrievedDistribution>,
     #[serde(rename = "dcatType", default, skip_serializing_if = "Option::is_none")]

@@ -192,7 +192,7 @@ async fn a_dataset_is_mapped_with_the_health_ri_properties() {
     assert_eq!(body["anatomicalLocationCovered"][0]["label"], "Lung");
     assert_eq!(body["healthConditionOfInterest"][0]["label"], "Infarction");
     assert_eq!(body["alternateIdentifier"], json!([{"notation": "id-1", "schemaAgency": "Agency"}]));
-    assert_eq!(body["provenance"], json!([{"label": "By hand"}]));
+    assert_eq!(body["provenance"], json!(["By hand"]));
     assert_eq!(body["provenanceActivity"][0]["dctType"][0]["label"], "Type");
     assert_eq!(body["qualifiedRelation"][0]["uri"], "https://example.org/rel");
     assert_eq!(body["keywords"], json!(["epidemiology", "cohort"]));

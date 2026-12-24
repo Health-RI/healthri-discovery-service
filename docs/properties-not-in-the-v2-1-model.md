@@ -61,7 +61,7 @@ The Java service answers HTTP 500 on these three; this one reads them.
 | API property | CKAN field | Shape in the API |
 |---|---|---|
 | `alternateIdentifier` | `alternate_identifier` | list of `{notation, schemaAgency}` (was a list of texts) |
-| `provenance` | `provenance` | list of `{label}`, the label in the language of the request, else English (was a text) |
+| `provenance` | `provenance` | list of texts, the label of each statement in the language of the request, else English (was a text) |
 | `provenanceActivity[].dctType` | `was_generated_by[].dct_type` | list of `{value, label}` (was `dct_type`, a text) |
 
 ## Added for v2.1
