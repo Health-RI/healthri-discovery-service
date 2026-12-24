@@ -6,7 +6,6 @@ Every property is optional, except the lists of objects, which are empty when CK
 the discovery service it replaces answers. Run: python3 tools/gen_model.py > src/model.rs
 """
 import re
-import sys
 
 import yaml
 

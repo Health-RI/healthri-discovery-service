@@ -314,7 +314,7 @@ python3 tools/search_behaviour.py --dds http://localhost:8080
 
 Like the other Health-RI repositories:
 
-- **CI** (`ci.yml`, on every pull request and on `main`): ShellCheck, Hadolint, rustfmt, clippy and the tests. Its
+- **CI** (`ci.yml`, on every pull request and on `main`): ShellCheck, Hadolint, ruff, rustfmt, clippy and the tests. Its
   check, `test-summary`, is required to change `main`. SonarCloud scans beside it and does not block.
 - **CodeQL** and a weekly **Trivy** scan of the image; **Dependabot** for Cargo, the Dockerfile and the workflows.
 - **Releases** are made by hand, see [Releasing](#releasing).

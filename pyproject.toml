@@ -1,0 +1,6 @@
+# Only holds the lint settings of the Python scripts in tools/.
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
