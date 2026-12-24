@@ -474,7 +474,7 @@ fn qualified_attributions(value: V) -> Option<Vec<QualifiedAttribution>> {
 /// The dataset of the API, without its help texts and series: those need more calls to CKAN.
 /// The statements on how the dataset came to be. A statement is an object with a label, a text per language, or
 /// just a text.
-fn provenance(value: V) -> Option<Vec<RetrievedDatasetProvenanceItem>> {
+fn provenance(value: V) -> Option<Vec<String>> {
     let items: Vec<Value> = match value? {
         Value::Array(list) => list.clone(),
         Value::Object(map) if map.is_empty() => Vec::new(),
@@ -488,9 +488,7 @@ fn provenance(value: V) -> Option<Vec<RetrievedDatasetProvenanceItem>> {
                     Value::Object(_) => text(get(item, "label")).or_else(|| translated(get(item, "label_translated"))),
                     other => text(Some(other)),
                 };
-                label
-                    .filter(|l| !l.trim().is_empty())
-                    .map(|label| RetrievedDatasetProvenanceItem { label: Some(label) })
+                label.filter(|l| !l.trim().is_empty())
             })
             .collect(),
     )
@@ -626,15 +624,13 @@ mod tests {
     }
 
     #[test]
-    fn provenance_is_a_list_of_labels() {
+    fn provenance_is_a_list_of_texts() {
         let package = json!({"id": "1", "provenance": [
             {"label_translated": {"nl": "Handmatig", "en": "By hand"}},
             {"label": "Stated"},
             {"label_translated": {}}
         ]});
-        let provenance = retrieved_dataset(&package).provenance;
-        let labels: Vec<_> = provenance.iter().map(|p| p.label.as_deref().unwrap()).collect();
-        assert_eq!(labels, vec!["By hand", "Stated"]);
+        assert_eq!(retrieved_dataset(&package).provenance, vec!["By hand", "Stated"]);
     }
 
     #[test]

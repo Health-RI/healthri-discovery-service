@@ -522,11 +522,8 @@ components:
           type: array
           description: How the dataset came to be, as free text per statement.
           items:
-            type: object
-            properties:
-              label:
-                type: string
-                description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
+            type: string
+            description: Markdown (CommonMark), handed on as written in the catalogue. Line breaks, lists, links and code are kept; render it as Markdown.
         distributions:
           type: array
           items:
