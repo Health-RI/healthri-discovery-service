@@ -17,9 +17,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: ShellCheck
+        run: shellcheck --severity=warning --exclude=SC1090 .github/scripts/next-version.sh
+      - name: Hadolint
+        run: |
+          for dockerfile in Dockerfile; do
+            echo "== $dockerfile"
+            docker run --rm -i hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d hadolint --failure-threshold error - < "$dockerfile"
+          done
+
   test:
-    # The check that branch protection and release.yml require.
-    name: test-summary
+    name: Test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,6 +53,24 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Run tests
         run: cargo test --locked
+
+  # The check that branch protection and release.yml require.
+  test-summary:
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    if: always()
+    permissions: {}
+    steps:
+      - name: Check results
+        env:
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          if [ "$LINT" != "success" ] || [ "$TEST" != "success" ]; then
+            echo "CI did not succeed: lint=$LINT test=$TEST"
+            exit 1
+          fi
+          echo "All checks passed"
 
   # Not required for merging: it runs beside the tests and never delays them.
   sonar:

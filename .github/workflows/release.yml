@@ -138,7 +138,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # This release scan logs the findings and fails on CRITICAL.
+      # The Security tab is fed by trivy.yml on every push to main; this release scan only has to log and gate.
       - name: Trivy scan (report)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
