@@ -1,5 +1,7 @@
 # healthri-discovery-service
 
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=Health-RI_healthri-discovery-service&metric=coverage)](https://sonarcloud.io/summary/new_code?id=Health-RI_healthri-discovery-service)
+
 The dataset discovery service of the Health-RI catalogue. It sits between the user portal and
 [CKAN](https://ckan.org): the portal searches and shows datasets through this API, and the service asks CKAN's action
 API for them. It reads only; it has no database of its own.
@@ -314,7 +316,7 @@ python3 tools/search_behaviour.py --dds http://localhost:8080
 
 Like the other Health-RI repositories:
 
-- **CI** (`ci.yml`, on every pull request and on `main`): ShellCheck, Hadolint, rustfmt, clippy and the tests. Its
+- **CI** (`ci.yml`, on every pull request and on `main`): ShellCheck, Hadolint, ruff, rustfmt, clippy and the tests. Its
   check, `test-summary`, is required to change `main`. SonarCloud scans beside it and does not block.
 - **CodeQL** and a weekly **Trivy** scan of the image; **Dependabot** for Cargo, the Dockerfile and the workflows.
 - **Releases** are made by hand, see [Releasing](#releasing).
