@@ -314,14 +314,10 @@ python3 tools/search_behaviour.py --dds http://localhost:8080
 
 Like the other Health-RI repositories:
 
-- **CI** (`ci.yml`, on every pull request and on `main`): rustfmt, clippy and the tests; a check that `src/model.rs`
-  is what the generator makes of the contract; a build of the image with a smoke test of `/health`. The job
-  `test-summary` is the one check the branch ruleset should require.
-- **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org) and are checked on pull
-  requests (`commitlint.yml`).
+- **CI** (`ci.yml`, on every pull request and on `main`): ShellCheck, Hadolint, rustfmt, clippy and the tests. Its
+  check, `test-summary`, is required to change `main`. SonarCloud scans beside it and does not block.
 - **CodeQL** and a weekly **Trivy** scan of the image; **Dependabot** for Cargo, the Dockerfile and the workflows.
 - **Releases** are made by hand, see [Releasing](#releasing).
-- **SonarCloud** scans the source when the `SONAR_TOKEN` secret is set; without it the job is skipped.
 
 ## Releasing
 
