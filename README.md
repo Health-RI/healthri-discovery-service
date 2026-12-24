@@ -1,5 +1,7 @@
 # healthri-discovery-service
 
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=Health-RI_healthri-discovery-service&metric=coverage)](https://sonarcloud.io/summary/new_code?id=Health-RI_healthri-discovery-service)
+
 The dataset discovery service of the Health-RI catalogue. It sits between the user portal and
 [CKAN](https://ckan.org): the portal searches and shows datasets through this API, and the service asks CKAN's action
 API for them. It reads only; it has no database of its own.
