@@ -3,7 +3,7 @@
 # ---- build ----
 # A static binary (musl) so that the image needs no operating system: TLS is rustls with compiled-in roots,
 # and nothing reads time zone data.
-FROM rust:1.99-slim-bookworm AS build
+FROM rust:1.100-slim-bookworm AS build
 WORKDIR /src
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
